@@ -1,6 +1,6 @@
 # Nomothetes design
 
-Date: 2026-12-01. Status: **approved by the owner on 2026-12-01.** Revision 3, after correctness, feasibility and security reviews. The capability map it answers is `2026-12-01-capability-inventory.md`. §16 records every decision: the ten fixed in the brief (§16.1) and the twenty accepted during review (§16.2).
+Date: 2026-12-01. Status: **approved by the owner on 2026-12-01; decisions added on 2026-12-03 (§16.3).** Revision 3, after correctness, feasibility and security reviews. The capability map it answers is `2026-12-01-capability-inventory.md`. §16 records every decision: the ten fixed in the brief (§16.1), the twenty accepted during review (§16.2) and the eight taken while planning M0 (§16.3).
 
 ## 1. Overview and principles
 
@@ -145,7 +145,8 @@ Every child gets two labels, `app.kubernetes.io/managed-by=nomothetes` and `poli
    - **Cilium content change**, where `renderedHash` ≠ `validatedHash`: create the probe and wait up to 2 minutes for its `Valid` condition, then delete the probe. The outcome depends on the condition:
      - `Valid=True`: record `validatedHash` and PUT the child. On promotion, delete the candidate after the primary PUT.
      - `Valid=False`: the child stays untouched (`Accepted=False ChildInvalid`).
-     - no condition (validator off): PUT, then `Accepted=Unknown NotValidated`.
+     - no condition within 2 minutes, validator on: the child stays untouched, `Accepted=Unknown Pending`, and a new probe follows (§16.3).
+     - validator configured off: PUT, then `Accepted=Unknown NotValidated`.
 
      New children use their own `Valid`; drift corrections to `validatedHash` skip the probe.
    - **Tetragon with enforcement actions** (make-before-break): create revision n+1. Wait up to 2 minutes until every node reports it `enabled` in the expected mode, or `skipped` where the node's labels fail the policy's `nodeSelector`; reports are keyed by namespace, name and per-node policy id. Then delete revision n. On failure, delete n+1, keep n and set `Accepted=False TetragonLoadError`. The old revision is never deleted without per-node confirmation; while both are loaded the result is stricter.
@@ -156,7 +157,7 @@ Every child gets two labels, `app.kubernetes.io/managed-by=nomothetes` and `poli
 8. **Conditions.**
    - `Applied` and `Drifted`.
    - `Accepted`: True; False (`ChildInvalid`, `RouteRejected`, `RouteUnresolvedRefs`, `RouteUnclaimed`, `TetragonLoadError`, `TetragonPartial`, `TetragonModeDrift`); or Unknown (`Pending`, `NotValidated`, or `NotVerifiable` for observe-only Tetragon without gRPC).
-   - `Ready=True` when Applied, not Drifted, not in DriftFight, not suspended, and Accepted is True (reason `Ready`) or Unknown for `NotValidated`/`NotVerifiable` (reason `AppliedUnverified`). `Pending` ends at the 2-minute timeout, so kstatus always settles and Flux health, `kubectl wait` and `nomo apply` finish. `promote` and the wave checks require `Accepted=True`.
+   - `Ready=True` when Applied, not Drifted, not in DriftFight, not suspended, and Accepted is True (reason `Ready`) or Unknown for `NotValidated`/`NotVerifiable` (reason `AppliedUnverified`). `Pending` holds the update until Cilium validates it, so Flux health, `kubectl wait` and `nomo apply` report it as not ready while Cilium is slow (§16.3). `promote` and the wave checks require `Accepted=True`.
 
 **Watches:** MP and CMP with `predicate.Or(GenerationChanged, AnnotationChanged)`; the three VAP bindings (a change enqueues every MP and CMP); children, metadata-only; recorder state; a 10-minute resync.
 
@@ -186,7 +187,7 @@ Every child gets two labels, `app.kubernetes.io/managed-by=nomothetes` and `poli
 - `nomothetes-edit` and `nomothetes-cluster-edit`: MP writes and CMP writes, never `*/status`.
 - `nomothetes-protected-override`: `use` on the virtual resource `protectednamespaces`, optionally limited by resourceName.
 
-**VAPs** (Kubernetes 1.30+, `failurePolicy: Fail`; protected namespaces, enabled families and named identities come from chart values):
+**VAPs** (Kubernetes 1.33+, `failurePolicy: Fail`; protected namespaces, enabled families and named identities come from chart values):
 - **`nomothetes-authorizer`** runs on MP and CMP CREATE and DELETE, on UPDATE of spec or annotations, and on `status`. A CEL map turns each `resource` and `candidate` kind into a group and resource. The requester must pass `authorizer.group(g).resource(r).namespace(ns).check(verb)` (cluster scope for a CMP) for each verb below:
 
   | Change | Verb required |
@@ -327,7 +328,7 @@ nomo verify --changed BASE                          the CI gate; read-only kubec
 nomo wrap FILE... | --from-cluster KIND/NAME [-n NS] [--as candidate|resource] [--namespace a,b]
 nomo draft cnp|ccnp --workload NS/KIND/NAME --context C [--window 7d]
 nomo check FILE... --context C [--estimate] [--explain-selector] [--window 7d]     read-only
-nomo plan FILE... --context C [--accept widening,l7-bypass,protected,unshadowed,narrowing,
+nomo plan FILE... --context C [--accept widening,l7-bypass,protected,unshadowed,narrowing,inconclusive,
                                deny-l7,adopt,out-of-order,untested,hostname-overlap] [--out plan.json]
 nomo apply --plan plan.json [--expect-sha256 H] [--yes]   writes; a human with a write credential
 nomo gitops write --plan plan.json --repo DIR [--cluster ALIAS]
@@ -630,7 +631,7 @@ plugin/hooks/{hooks.json, run, nomo-sha256.txt}
   - selectors, plan staleness, apply recomputation, exit codes and JSON schemas;
   - hook fixtures: absolute paths, copied binaries, `sh -c`, `env`, `xargs`, `NOMO_*` assignments, kubectl flag order, comma lists and unparseable input;
   - a check that every chart value is read.
-- **envtest** on Kubernetes 1.30 and the newest two minors. It checks that ownerReferences and labels are correct, but not GC, because envtest has no controller-manager. It also covers:
+- **envtest** on Kubernetes 1.33 and the newest two minors. It checks that ownerReferences and labels are correct, but not GC, because envtest has no controller-manager. It also covers:
   - NameConflict and adoption, with and without `adoptable`;
   - Strict warnings;
   - annotation-triggered reconciles and the binding watch;
@@ -650,7 +651,7 @@ plugin/hooks/{hooks.json, run, nomo-sha256.txt}
   - Tetragon enforcement becomes a release gate only after the runner kernel is confirmed to support Override. Until then, only Sigkill is tested.
 - **Chaos:** restart single cilium agents mid-stream (no duplicate uuids, node-hours marked incomplete); kill the operator mid-promotion; restart Relay; fill the PVC; drain a node.
 - **Soak** sets the published ceiling. **Estimate conformance** is checked against measured verdicts.
-- **Plugin:** `claude plugin validate`, hook fixtures and the SKILL.md rule-position check. Scripted evals with injection payloads assert that Claude reports them and does not act. The sandbox profile is tested end to end before it is called supported. The arm64 k3s lab first needs Relay and Tetragon enabled.
+- **Plugin:** `claude plugin validate`, hook fixtures and the SKILL.md rule-position check. Scripted evals with injection payloads assert that Claude reports them and does not act. The sandbox profile is tested end to end before it is called supported. The DGX Spark runs the floor as a real arm64 single-node k3s 1.33 cluster with Cilium 1.18; it never gates CI, which keeps a kind 1.33 + Cilium 1.18 job. It needs Relay for the visibility spike and Tetragon before M4.
 
 ## 12. Packaging, install, upgrade, maintenance
 
@@ -674,7 +675,7 @@ plugin/hooks/{hooks.json, run, nomo-sha256.txt}
   - `networkPolicy.{enabled,apiSources,metricsSources,relayPort}`, `resources`.
 - **CRDs** ship as templates with `helm.sh/resource-policy: keep` and the Argo CD and Flux prune-disabled annotations, behind the crd-guard. Upgrade with `helm upgrade`. The API stays `v1alpha1` and changes are additive only.
 - **Floors:**
-  - Kubernetes 1.30, for VAP GA (tested in envtest);
+  - Kubernetes 1.33, the oldest release inside controller-runtime's support window (VAP is GA from 1.30); tested in envtest, on kind and on the DGX Spark;
   - Cilium 1.18, the oldest maintained release;
   - Gateway API 1.3.0 on Cilium 1.18 (TCPRoute needs Cilium 1.20 and Gateway API 1.6);
   - Tetragon 1.8.
@@ -745,7 +746,7 @@ The owner accepted every recommendation below.
 2. Tetragon: mTLS gRPC only, floor 1.8.
 3. The promotion gate lives in the CLI and CI, with `verify` checking operator-written status (updated).
 4. Drift mode: Correct.
-5. Floors: Kubernetes 1.30, Cilium 1.18 with Gateway API 1.3.0, Tetragon 1.8.
+5. Floors: Kubernetes 1.30, Cilium 1.18 with Gateway API 1.3.0, Tetragon 1.8. (Kubernetes raised to 1.33 in §16.3.)
 6. v0.1 is Cilium-only.
 7. Visibility is opt-in, after the spike.
 8. Refuse direct apply to prod.
@@ -761,3 +762,15 @@ The owner accepted every recommendation below.
 18. **Children-guard (new):** on by default, with `breakGlassGroups`.
 19. **Release governance (new):** v0.1 waits for 2FA, a second owner, protected tags and keyless signing.
 20. **Konnectivity providers (new):** telemetry stays unsupported on GKE and AKS until a source is tested there.
+
+### 16.3 Decided on 2026-12-03, while planning M0
+
+The M0 plan (`2026-12-01-m0-plan.md`) raised eight questions. The owner chose:
+1. **Kubernetes floor: 1.33.** Kubernetes 1.30 is past upstream end of life and outside controller-runtime v0.25's support window. The DGX Spark is rebuilt as the floor cluster: single-node k3s 1.33 with Cilium 1.18 on arm64. CI keeps a kind 1.33 + Cilium 1.18 floor job, because the Spark is not reliable enough to gate anything.
+2. **Probe timeout: hold the update.** With the validator on, a probe that Cilium has not marked valid within 2 minutes leaves the live child untouched (`Accepted=Unknown Pending`, `Ready=False`) and is retried. Only a validator configured off gives `NotValidated`.
+3. **Consents in pull requests: hand-added and bound to content.** Each entry in the `policy.nomothetes.io/consents` annotation names the `resource` content hash it approves. `verify` honours an entry only when that hash matches the change, so a consent kept in the file cannot approve a later change. `gitops write` keeps the annotation and prints the exact line to add in PR.md, but never writes it; Claude never writes it either.
+4. **Plans that cannot be evaluated: a named consent.** `--accept inconclusive` lets `plan` write a plan on exit 3. The consent is recorded in the plan, the annotations and status, as `promote` already does for INCONCLUSIVE parts.
+5. **Rollbacks are Reverts.** `plan` and `apply` read the Git history of the policy's file, so a rollback classifies as Revert.
+6. **Version skew.** `nomo` ignores unknown fields in nomothetes-info, so an older CLI keeps working against a newer operator (N and N−1).
+7. **First-policy L7.** The candidate for a first policy keeps the L4 and DNS `*` reduction.
+8. **Unsafe shadows.** If Cilium's `enable-non-default-deny-policies` turns false, the operator deletes existing candidate children (`ShadowUnsafe`), because a candidate would otherwise enforce default-deny.
