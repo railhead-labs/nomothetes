@@ -142,13 +142,16 @@ func (r *Reconciler) writeChild(ctx context.Context, p v1alpha1.PolicyObject, ch
 	// (pending, timed out or rejected). Without it, a hand edit of a primary
 	// that was never validated (validator off) would look like an update:
 	// drift: Report would be ignored and DriftFight would never count.
-	// verdict also gives Pending to content this process wrote while Cilium
-	// has not written Valid yet (no cilium-operator leader, or no Valid
-	// within ProbeTimeout). That content is not held, so a live difference
-	// is drift. After a restart the record is gone and such a Pending counts
-	// as in flight again.
+	// verdict also gives Pending or Invalid to content this process wrote:
+	// Pending while Cilium has not written Valid yet (no cilium-operator
+	// leader, or no Valid within ProbeTimeout), Invalid once Cilium writes
+	// Valid=False on the live child. That content is not held, so a live
+	// difference is drift. The probe flow drops the record when it starts.
+	// After a restart the record is gone and such a verdict counts as in
+	// flight again.
 	inFlight := rec != nil && rec.RenderedHash == ch.RenderedHash &&
-		((rec.Verdict == v1alpha1.VerdictPending && !r.isWritten(p, ch.RenderedHash)) || rec.Verdict == v1alpha1.VerdictInvalid)
+		(rec.Verdict == v1alpha1.VerdictPending || rec.Verdict == v1alpha1.VerdictInvalid) &&
+		!r.isWritten(p, ch.RenderedHash)
 
 	write := false
 	switch {
@@ -161,6 +164,9 @@ func (r *Reconciler) writeChild(ctx context.Context, p v1alpha1.PolicyObject, ch
 			co.verdictMsg = "Cilium rejected this content; the enforced child is unchanged. Change the policy to retry."
 			return co, nil
 		}
+		// From here the content is held in the probe flow, not written, so
+		// an earlier write of the same content must not make it drift.
+		r.forgetWritten(client.ObjectKeyFromObject(p))
 		pr, err := r.probe(ctx, p, ch, facts, now)
 		if err != nil {
 			return nil, err
@@ -264,7 +270,8 @@ func (r *Reconciler) isWritten(p v1alpha1.PolicyObject, h string) bool {
 	return r.written[client.ObjectKeyFromObject(p)] == string(p.GetUID())+"/"+h
 }
 
-// forgetWritten drops the record of a policy that no longer exists.
+// forgetWritten drops the record of a policy that no longer exists, or whose
+// primary content has entered the probe flow.
 func (r *Reconciler) forgetWritten(key types.NamespacedName) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

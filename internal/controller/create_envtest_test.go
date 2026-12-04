@@ -418,6 +418,95 @@ func TestHandEditOfAPendingPrimaryIsDrift(t *testing.T) {
 	}
 }
 
+// A primary the operator created reads Invalid once Cilium writes Valid=False
+// on it. That content was written, not held in the probe flow, so a hand
+// edit of it is drift as well: drift: Report reports it, leaves the child
+// alone and creates no probe.
+func TestHandEditOfAnInvalidPrimaryIsDrift(t *testing.T) {
+	ns := newNamespace(t)
+	bad := cnpSpec("api")
+	bad["description"] = "invalid"
+	createMP(t, ns, "api", bad, nil, func(m *v1alpha1.ManagedPolicy) { m.Spec.Drift = v1alpha1.DriftReport })
+	waitCondition(t, ns, "api", v1alpha1.ConditionAccepted, metav1.ConditionFalse, v1alpha1.ReasonChildInvalid)
+
+	eventually(t, waitShort, func() error {
+		u, err := getCilium(ns, "api")
+		if err != nil {
+			return err
+		}
+		u.Object["spec"] = cnpSpec("hand-edited")
+		return k8s.Update(context.Background(), u)
+	})
+	waitCondition(t, ns, "api", v1alpha1.ConditionDrifted, metav1.ConditionTrue, v1alpha1.ReasonDriftDetected)
+	if _, err := getCilium(ns, render.ProbeName("api")); !isNotFound(err) {
+		t.Fatalf("a hand edit is not an update, so no probe may be created: %v", err)
+	}
+	child := mustGetCilium(t, ns, "api")
+	if app, _, _ := unstructured.NestedString(child.Object, "spec", "endpointSelector", "matchLabels", "app"); app != "hand-edited" {
+		t.Fatalf("drift: Report must leave the child alone: app=%q", app)
+	}
+}
+
+// Content the operator wrote earlier goes through the probe flow like any
+// other once it is rendered again. The primary is created with H1 (Pending:
+// the validator is paused), the policy moves to H2 (probe pending, child
+// held), the child is hand-edited and the policy moves back to H1. The probe
+// for H1 must go on instead of the difference being taken for drift, and
+// once Cilium validates it the child gets H1, under drift: Report too,
+// because this is an update.
+func TestRevertedContentIsProbedNotDrift(t *testing.T) {
+	// Taking the lock waits out a validation in flight, as T9's
+	// fakeValidator.pause does.
+	validator.mu.Lock()
+	validator.paused.Store(true)
+	validator.mu.Unlock()
+	defer validator.paused.Store(false)
+
+	ns := newNamespace(t)
+	waitProbeFor := func(hash string) {
+		t.Helper()
+		eventually(t, waitShort, func() error {
+			u, err := getCilium(ns, render.ProbeName("api"))
+			if err != nil {
+				return err
+			}
+			if got := u.GetAnnotations()[AnnotationProbeFor]; got != hash {
+				return fmt.Errorf("probe is for %q, want %q", got, hash)
+			}
+			return nil
+		})
+	}
+	createMP(t, ns, "api", cnpSpec("api"), nil, func(m *v1alpha1.ManagedPolicy) { m.Spec.Drift = v1alpha1.DriftReport })
+	mp := waitCondition(t, ns, "api", v1alpha1.ConditionAccepted, metav1.ConditionUnknown, v1alpha1.ReasonPending)
+	h1 := rendered(t, mp).Primary.RenderedHash
+
+	updateMP(t, ns, "api", func(m *v1alpha1.ManagedPolicy) {
+		m.Spec.Resource = raw(t, embedded("CiliumNetworkPolicy", "api", cnpSpec("api-v2")))
+	})
+	waitProbeFor(rendered(t, getMP(t, ns, "api")).Primary.RenderedHash)
+
+	eventually(t, waitShort, func() error {
+		u, err := getCilium(ns, "api")
+		if err != nil {
+			return err
+		}
+		u.Object["spec"] = cnpSpec("hand-edited")
+		return k8s.Update(context.Background(), u)
+	})
+	updateMP(t, ns, "api", func(m *v1alpha1.ManagedPolicy) {
+		m.Spec.Resource = raw(t, embedded("CiliumNetworkPolicy", "api", cnpSpec("api")))
+	})
+	waitProbeFor(h1)
+
+	validator.paused.Store(false)
+	waitCondition(t, ns, "api", v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+	child := mustGetCilium(t, ns, "api")
+	if app, _, _ := unstructured.NestedString(child.Object, "spec", "endpointSelector", "matchLabels", "app"); app != "api" {
+		t.Fatalf("the validated H1 must be written: app=%q", app)
+	}
+	waitCondition(t, ns, "api", v1alpha1.ConditionDrifted, metav1.ConditionFalse, v1alpha1.ReasonNoDrift)
+}
+
 // A cilium-config the operator cannot read makes candidates unsafe too
 // (design §16.3 item 8). A Forbidden read is unreadable at once (T3), so the
 // candidate goes at once; the rest of the pass waits for facts it can trust,
