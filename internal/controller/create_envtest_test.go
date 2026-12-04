@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -505,6 +506,80 @@ func TestRevertedContentIsProbedNotDrift(t *testing.T) {
 		t.Fatalf("the validated H1 must be written: app=%q", app)
 	}
 	waitCondition(t, ns, "api", v1alpha1.ConditionDrifted, metav1.ConditionFalse, v1alpha1.ReasonNoDrift)
+}
+
+// Reverting a held update leaves the live primary holding the rendered
+// content, so nothing is held in the probe flow any more. The primary is
+// created with H1 (Pending: the validator is paused), the policy moves to H2
+// (probe pending, child held) and back to H1 (the probe goes, nothing is
+// written). A hand edit after that is drift: drift: Report reports it,
+// creates no probe and leaves the child alone, also once Cilium validates.
+func TestHandEditAfterARevertIsDrift(t *testing.T) {
+	// Taking the lock waits out a validation in flight, as T9's
+	// fakeValidator.pause does.
+	validator.mu.Lock()
+	validator.paused.Store(true)
+	validator.mu.Unlock()
+	defer validator.paused.Store(false)
+
+	ns := newNamespace(t)
+	probe := render.ProbeName("api")
+	createMP(t, ns, "api", cnpSpec("api"), nil, func(m *v1alpha1.ManagedPolicy) { m.Spec.Drift = v1alpha1.DriftReport })
+	waitCondition(t, ns, "api", v1alpha1.ConditionAccepted, metav1.ConditionUnknown, v1alpha1.ReasonPending)
+
+	updateMP(t, ns, "api", func(m *v1alpha1.ManagedPolicy) {
+		m.Spec.Resource = raw(t, embedded("CiliumNetworkPolicy", "api", cnpSpec("api-v2")))
+	})
+	h2 := rendered(t, getMP(t, ns, "api")).Primary.RenderedHash
+	eventually(t, waitShort, func() error {
+		u, err := getCilium(ns, probe)
+		if err != nil {
+			return err
+		}
+		if got := u.GetAnnotations()[AnnotationProbeFor]; got != h2 {
+			return fmt.Errorf("probe is for %q, want %q", got, h2)
+		}
+		return nil
+	})
+
+	updateMP(t, ns, "api", func(m *v1alpha1.ManagedPolicy) {
+		m.Spec.Resource = raw(t, embedded("CiliumNetworkPolicy", "api", cnpSpec("api")))
+	})
+	waitCondition(t, ns, "api", v1alpha1.ConditionApplied, metav1.ConditionTrue, v1alpha1.ReasonApplied)
+	waitGone(t, ns, probe)
+
+	eventually(t, waitShort, func() error {
+		u, err := getCilium(ns, "api")
+		if err != nil {
+			return err
+		}
+		u.Object["spec"] = cnpSpec("hand-edited")
+		return k8s.Update(context.Background(), u)
+	})
+	waitCondition(t, ns, "api", v1alpha1.ConditionDrifted, metav1.ConditionTrue, v1alpha1.ReasonDriftDetected)
+	if _, err := getCilium(ns, probe); !isNotFound(err) {
+		t.Fatalf("a hand edit is not an update, so no probe may be created: %v", err)
+	}
+
+	// Once Cilium has validated the hand-edited child, a few more passes
+	// must still leave it alone and create no probe.
+	validator.paused.Store(false)
+	eventually(t, waitShort, func() error {
+		if c := validCondition(mustGetCilium(t, ns, "api")); c == nil || c.Status != metav1.ConditionTrue {
+			return fmt.Errorf("the child has no Valid=True yet: %+v", c)
+		}
+		return nil
+	})
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		if _, err := getCilium(ns, probe); !isNotFound(err) {
+			t.Fatalf("a hand edit is not an update, so no probe may be created: %v", err)
+		}
+		child := mustGetCilium(t, ns, "api")
+		if app, _, _ := unstructured.NestedString(child.Object, "spec", "endpointSelector", "matchLabels", "app"); app != "hand-edited" {
+			t.Fatalf("drift: Report must leave the child alone: app=%q", app)
+		}
+	}
+	waitCondition(t, ns, "api", v1alpha1.ConditionDrifted, metav1.ConditionTrue, v1alpha1.ReasonDriftDetected)
 }
 
 // A cilium-config the operator cannot read makes candidates unsafe too

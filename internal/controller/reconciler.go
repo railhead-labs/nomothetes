@@ -54,7 +54,8 @@ type Reconciler struct {
 	mu         sync.Mutex
 	probeRetry map[string]time.Time // owner uid + "/" + rendered hash -> earliest next probe
 	// written: policy key -> owner uid + "/" + rendered hash of the primary
-	// content this process last wrote itself (create or PUT). Lost on restart.
+	// content this process last wrote itself (create or PUT) or last found
+	// already in place on the live primary. Lost on restart.
 	written map[types.NamespacedName]string
 }
 

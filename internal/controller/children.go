@@ -146,9 +146,10 @@ func (r *Reconciler) writeChild(ctx context.Context, p v1alpha1.PolicyObject, ch
 	// Pending while Cilium has not written Valid yet (no cilium-operator
 	// leader, or no Valid within ProbeTimeout), Invalid once Cilium writes
 	// Valid=False on the live child. That content is not held, so a live
-	// difference is drift. The probe flow drops the record when it starts.
-	// After a restart the record is gone and such a verdict counts as in
-	// flight again.
+	// difference is drift. The probe flow drops the record when it starts;
+	// a pass that finds the rendered content in place records it again.
+	// After a restart the record is gone until such a pass, so a primary
+	// hand-edited before the restart counts as in flight again.
 	inFlight := rec != nil && rec.RenderedHash == ch.RenderedHash &&
 		(rec.Verdict == v1alpha1.VerdictPending || rec.Verdict == v1alpha1.VerdictInvalid) &&
 		!r.isWritten(p, ch.RenderedHash)
@@ -157,6 +158,12 @@ func (r *Reconciler) writeChild(ctx context.Context, p v1alpha1.PolicyObject, ch
 	switch {
 	case !changed:
 		write = rel == adoptable // metadata only
+		// The live primary already holds the rendered content, so nothing is
+		// held in the probe flow (a reverted update, say): a later live
+		// difference is drift. This also restores the record after a restart.
+		if ch.Role == v1alpha1.RolePrimary {
+			r.markWritten(p, ch.RenderedHash)
+		}
 	case ch.Role == v1alpha1.RolePrimary && !validated && (update || inFlight):
 		// A content change of an enforced Cilium child: validate it first.
 		if rec != nil && rec.RenderedHash == ch.RenderedHash && rec.Verdict == v1alpha1.VerdictInvalid {
@@ -251,8 +258,8 @@ func (r *Reconciler) writeChild(ctx context.Context, p v1alpha1.PolicyObject, ch
 	return co, nil
 }
 
-// markWritten records that this process wrote the content with rendered hash
-// h to p's primary child.
+// markWritten records that p's primary child holds the content with rendered
+// hash h because this process wrote it or found it already in place.
 func (r *Reconciler) markWritten(p v1alpha1.PolicyObject, h string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -263,7 +270,7 @@ func (r *Reconciler) markWritten(p v1alpha1.PolicyObject, h string) {
 }
 
 // isWritten reports whether the content this process last wrote to p's
-// primary child has rendered hash h.
+// primary child, or last found in place there, has rendered hash h.
 func (r *Reconciler) isWritten(p v1alpha1.PolicyObject, h string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
