@@ -6,9 +6,18 @@
 
 **Architecture:** A new package `internal/delivery` holds all decisions: the plan pipeline (`Compute`), apply's refusals and guarded writes, gitops write and PR.md, status and its wait loop, doctor, wrap, rollback, diff, uninstall and init. Each `internal/cli/cmd_<name>.go` only parses flags, builds clients, calls `delivery` and prints one envelope. Analysis that other work packages own (lint, classify, render, check) is injected through `delivery.Deps`, so the tests here are deterministic and do not depend on those packages' details.
 
-**Tech Stack:** Go toolchain go1.27.4 (go.mod `go 1.26.0`); sigs.k8s.io/controller-runtime v0.25.3 (client, `client/fake`, `client/interceptor`, `envtest`); k8s.io/api, apimachinery and client-go v0.37.3 (typed, dynamic and discovery fakes); github.com/spf13/cobra v1.10.2; sigs.k8s.io/yaml v1.6.0; envtest binaries 1.30.3, 1.36.2, 1.37.0; golangci-lint v2.15.0; `git` 2.30 or later on the PATH for rollback (T11) and Revert detection (T19), the floor M0.05 already sets. No new module is added.
+**Tech Stack:** Go toolchain go1.27.4 (go.mod `go 1.26.0`); sigs.k8s.io/controller-runtime v0.25.3 (client, `client/fake`, `client/interceptor`, `envtest`); k8s.io/api, apimachinery and client-go v0.37.3 (typed, dynamic and discovery fakes); github.com/spf13/cobra v1.10.2; sigs.k8s.io/yaml v1.6.0; envtest binaries 1.33.0, 1.36.2, 1.37.0 (the Kubernetes floor, 1.33, plus the newest two minors; design §16.3 item 1); golangci-lint v2.15.0; `git` 2.30 or later on the PATH for rollback (T11) and Revert detection (T19), the floor M0.05 already sets. No new module is added.
 
-**Depends on:** `2026-12-01-m0-01-foundation.md` (all of it; in particular T13 findings, T15 envelope, T16 manifest, T17 planfile, T18 workspace, T19 nomoinfo, T21 render contract, T22 classify and lint contracts, T23 selector contract, T25 kube, T26 app, T27 command tree and `stub_check.go`). M0.01-T19's `nomoinfo.FromConfigMap` ignores unknown fields while still requiring schema `nomothetes.io/info/v1`; the N and N−1 skew support of `plan`, `apply` and `doctor` (design §10) relies on that (index open question 5). It runs after M0.02 (render), M0.05 (lint, classify; T19 also uses M0.05-T6's `lint.RepoRelative` and M0.05-T9's `lint.HistoryLimit`) and M0.06 (selector, `runCheck`). It does not depend on how those are implemented: every call goes through the contract signatures.
+**Depends on:** `2026-12-01-m0-01-foundation.md` (all of it; in particular T13 findings, including `Cleared`, `ConsentInconclusive` and the bound consents annotation in `annotation.go`, T15 envelope, T16 manifest, T17 planfile, T18 workspace, T19 nomoinfo, T21 render contract and `render.DesiredSpecHash`, T22 classify and lint contracts, T23 selector contract, T25 kube, T26 app, T27 command tree and `stub_check.go`, T29 the Kubernetes floor). M0.01-T19's `nomoinfo.FromConfigMap` ignores unknown fields while still requiring schema `nomothetes.io/info/v1`; the N and N−1 skew support of `plan`, `apply` and `doctor` (design §10) relies on that (index open question 5, confirmed by the owner in design §16.3 item 6). It runs after M0.02 (render), M0.05 (lint, classify; T19 also uses M0.05-T6's `lint.RepoRelative` and M0.05-T9's `lint.HistoryLimit`, and T10 uses M0.05-T9's `lint.HonouredConsents`) and M0.06 (selector, `runCheck`). It does not depend on how those are implemented: every call goes through the contract signatures.
+
+**Owner decisions of 2026-12-03 (design §16.3), applied here:**
+- **Kubernetes floor 1.33** (item 1). The envtest suite runs on 1.33.0, 1.36.2 and 1.37.0 (T13). `doctor`'s `api` check fails below `version.KubernetesFloor` and reads the server's `GitVersion` with `version.KubernetesSupported`, so the DGX Spark's k3s build `v1.33.13+k3s2` passes (T8). The Spark is a manual arm64 floor cluster that M0.09 runs and that never gates CI; nothing in this plan contacts it.
+- **`--accept inconclusive`** (item 4). `plan` writes a plan file when `findings.Cleared` holds, which allows exit 3 when the consent covers every inconclusive finding (T5). The consent clears only EVAL-001 to EVAL-004; WAVE-002 stays a trust finding with no consent (T1). `apply` recomputes and goes ahead only when `Cleared` holds again, then exits 3, because nomo still could not evaluate that part (T6). The consent is recorded in the plan, in the bound `consents` annotation and in `status.appliedBy.consents`, which `nomo status` shows (T7, T15). `Summary` names what was not evaluated (T2).
+- **Consents bound to content** (item 3). `apply` writes `findings.FormatConsentAnnotation(findings.BindConsents(plan consents, render.DesiredSpecHash(spec)))` for each object and no annotation when the plan has no consents (T6). `plan` and `apply` take consents only from `--accept`, recorded in the plan (design §6), so they never honour an entry in a policy file, stale or not; `apply` drops any `consents` annotation copied from a file before it writes its own. `gitops write` keeps an existing annotation verbatim, never writes one, marks a file's CLS-002 and CLS-003 consented only through entries bound to the hash of the spec it writes (as `verify` does), and prints the exact bound line for the human to add in PR.md, flagging entries bound to an earlier spec (T10). Claude never writes the line; M0.08's hook asks when it tries.
+- **Rollbacks are Reverts** (item 5): T19 stays. M0.09-T8 must take "Changes other plans must make" item 1.
+- **Probe timeout holds the update** (item 2). A held update shows `Accepted=Unknown Pending` with `Ready=False NotAccepted` (M0.01-T5) for as long as Cilium gives no verdict. That is waiting, not a failure: `Settled` and `StatusItem.Settled` do not count it, so `apply` and `status --wait` keep waiting and exit 3 at the timeout instead of exit 1 (T6, T7).
+- **Version skew** (item 6): confirmed; `plan`, `apply` and `doctor` rely on `nomoinfo.FromConfigMap` ignoring unknown fields (see "Depends on").
+- **Unsafe shadows delete candidates** (item 8) and **first-policy L7 reduction** (item 7): nothing in this plan reads them.
 
 **Design refs:** `docs/plans/2026-12-01-nomothetes-design.md` §6 (CLI, workspace, waves, classifier, findings, plan, apply, gitops write, rollback, diff, JSON contract, exit codes), §7 (credentials, the gate hook's use of the summary), §10 (failure modes, skew), and §3 (adoption, cleanup, VAPs), §8 walkthrough 5 (Revert never blocks an incident) and §9 (wrap and untrusted text) where the commands touch them.
 
@@ -36,12 +45,12 @@ cmd_plan.go ──► delivery.Plan ──► delivery.Compute ──► lint.Do
                                        │            ├─► runCheck           (Deps.Check, M0.06)
                                        │            ├─► checkWaves         (earlier-wave clusters)
                                        │            └─► dryRun ─► render.Render (Deps.Render, M0.02)
-                                       └─► planfile.Write
-cmd_apply.go ──► delivery.ReadPlan ──► delivery.Apply ──► refusals ─► Compute (again) ─► confirm
+                                       └─► planfile.Write  (only when findings.Cleared holds)
+cmd_apply.go ──► delivery.ReadPlan ──► delivery.Apply ──► refusals ─► Compute (again) ─► Cleared? ─► bind consents ─► confirm
                                                           ─► label adoptable ─► Create / PUT ─► WaitReady
 ```
 
-`plan` and `apply` share `Compute`, so apply's "full recomputation" (design §6) is the same code path as plan, run against the live cluster with the plan's consents.
+`plan` and `apply` share `Compute`, so apply's "full recomputation" (design §6) is the same code path as plan, run against the live cluster with the plan's consents. Both go ahead only when `findings.Cleared` holds for the findings they computed (design §16.3 item 4).
 
 ### Conventions in this plan
 
@@ -54,7 +63,7 @@ cmd_apply.go ──► delivery.ReadPlan ──► delivery.Apply ──► refu
 
 ### Contracts used (from M0.01, unchanged)
 
-`api/v1alpha1` (well-known labels, annotations, identities, conditions, `PolicyObject`, `AdoptRef`), `internal/kinds`, `internal/exitcode`, `internal/findings` (`New`, `ApplyConsents`, `ExitCode`, `Sort`, `ParseConsents`, `FormatConsents`, `IgnoreFile`), `internal/envelope`, `internal/manifest`, `internal/planfile` (`Plan`, `Object`, `Read`, `Write`, `Encode`, `SpecHash`, `TTL`), `internal/workspace` (`Resolve`, `WaveOf`, `Path`, `MatchPath`, `LiveClusterUID`), `internal/nomoinfo` (`FromConfigMap` ignores unknown fields), `internal/canon`, `internal/sanitize`, `internal/render` (`Render`, `DiffPaths`, `EmbeddedHash`, `IsInvalidSpec`, name constants), `internal/classify` (`Classify`, `Label.Finding`, `Input.EarlierResourceHashes`), `internal/lint` (`Documents`, `Options`, and M0.05's `HistoryLimit` and `RepoRelative`), `internal/selector` (`Analysis`), `internal/admission` (`PolicyNames`), `internal/cli` (`App`, `Kube`, `WarningCollector`, `Emit`, `run`, `runCheck`). Only the optional T18 uses an M0.04 contract: `nomoinfo.Info.QueryAPIExposure` and the `nomoinfo.Exposure` values.
+`api/v1alpha1` (well-known labels, annotations, identities, conditions, `PolicyObject`, `AdoptRef`), `internal/kinds`, `internal/exitcode`, `internal/findings` (`New`, `ApplyConsents`, `ExitCode`, `Cleared`, `Sort`, `ParseConsents`, `FormatConsents`, `PlanConsents`, `ConsentInconclusive`, `BindConsents`, `FormatConsentAnnotation`, `ParseConsentAnnotation`, `IgnoreFile`), `internal/envelope`, `internal/manifest`, `internal/planfile` (`Plan`, `Object`, `Read`, `Write`, `Encode`, `SpecHash`, `TTL`), `internal/workspace` (`Resolve`, `WaveOf`, `Path`, `MatchPath`, `LiveClusterUID`), `internal/nomoinfo` (`FromConfigMap` ignores unknown fields), `internal/canon`, `internal/sanitize`, `internal/render` (`Render`, `DiffPaths`, `EmbeddedHash`, `DesiredSpecHash`, `IsInvalidSpec`, name constants), `internal/classify` (`Classify`, `Label.Finding`, `Input.EarlierResourceHashes`), `internal/lint` (`Documents`, `Options`, and M0.05's `HistoryLimit`, `RepoRelative` and `HonouredConsents`), `internal/selector` (`Analysis`), `internal/admission` (`PolicyNames`), `internal/version` (`Get`, and T29's `KubernetesFloor` and `KubernetesSupported`), `internal/cli` (`App`, `Kube`, `WarningCollector`, `Emit`, `run`, `runCheck`). Only the optional T18 uses an M0.04 contract: `nomoinfo.Info.QueryAPIExposure` and the `nomoinfo.Exposure` values.
 
 ### Contracts added
 
@@ -64,7 +73,7 @@ These are new. Other work packages may import them.
 
 | Code | Severity | Consent | Emitted by | Why |
 |---|---|---|---|---|
-| `WAVE-002` | inconclusive (exit 3) | none | plan, apply (07) | Design §6: a gate that reads MP status "exits 3 unless the operator's field manager wrote the status subresource and each condition's observedGeneration equals metadata.generation". There was no code for that. |
+| `WAVE-002` | inconclusive (exit 3) | none | plan, apply (07) | Design §6: a gate that reads MP status "exits 3 unless the operator's field manager wrote the status subresource and each condition's observedGeneration equals metadata.generation". There was no code for that. It is a trust finding, so not even `inconclusive` clears it (design §16.3 item 4; M0.01's `TestCatalogueIsWellFormed` enforces it), and `plan` writes no plan file while it stands. |
 | `OWN-001` | warning | none | plan, apply (07) | Design §6: plan "warns when Argo CD or Flux owns the live MP". There was no code for that. |
 
 `Catalogue` order is not part of any contract. M0.05-T10 appends `VER-001` from an `init` in its own file, `catalogue_verify.go`, while T1 here edits `catalogue.go`; both build and pass together. No test in this plan assumes a sorted or fixed-order `Catalogue`: entries are found with `Lookup`. `VER-001` stays where M0.05 put it.
@@ -185,9 +194,9 @@ type WrapResult struct{ ... }
 
 Each is marked "DESIGN DEVIATION:" in the task that makes it.
 
-1. **apply writes with Create or PUT, not server-side apply (T6).** A policy the plan did not see is created (409 AlreadyExists if someone created it since). A policy the plan saw is updated with PUT carrying the planned `metadata.uid` and `metadata.resourceVersion` (409 if it was edited, or deleted and re-created, since). Both use `fieldValidation=Strict` and field manager `nomothetes-cli`. Reasons (verified): a resourceVersion in an apply body is ignored on create; controller-runtime's `Apply` has no fieldValidation option; and SSA keeps fields owned by other managers when the new body omits them, so a dropped `candidate` could survive. The envtest suite (T13) proves both preconditions on 1.30.3 and 1.37.0.
+1. **apply writes with Create or PUT, not server-side apply (T6).** A policy the plan did not see is created (409 AlreadyExists if someone created it since). A policy the plan saw is updated with PUT carrying the planned `metadata.uid` and `metadata.resourceVersion` (409 if it was edited, or deleted and re-created, since). Both use `fieldValidation=Strict` and field manager `nomothetes-cli`. Reasons (verified): a resourceVersion in an apply body is ignored on create; controller-runtime's `Apply` has no fieldValidation option; and SSA keeps fields owned by other managers when the new body omits them, so a dropped `candidate` could survive. The envtest suite (T13) proves both preconditions on 1.33.0, 1.36.2 and 1.37.0.
 2. **plan's dry-run copies differ from what the operator writes (T5).** The policy copy uses generateName, clears the embedded `metadata.name` and sets `applied-by`. Child copies drop the managed-by and nomothetes.io labels, ownerReferences and `spec.log`, and use generateName `nomo-dryrun-`. VAPs and CRD CEL run on dry-runs (verified): with generateName, CRD CEL sees the generated name and rejects an embedded name equal to the real one (T13 proves it), and the authorizer VAP checks `applied-by` on dry-runs too. M0.04's children-guard skips dry-run requests, so stripping managed-by, the owner label and `spec.log` from child copies is defence in depth; the ownerReferences must go anyway, because the policy does not exist yet and has no uid. The cost is that the dry-run does not check `spec.log` against the cluster's CNP schema; the renderer adds it only on Cilium 1.18+, whose CRD has it.
-3. **A plan file is written only when plan exits 0 (T5).** Blocking findings without consent (exit 1) and inconclusive findings (exit 3) write no file, so apply never receives a plan that cannot pass. See the open question about exit 3.
+3. **A plan file is written only when `findings.Cleared` holds (T5).** Blocking findings without consent (exit 1) never write a file, so apply never receives a plan that cannot pass. Exit 3 writes one only when `--accept inconclusive` covers every inconclusive finding; that part is design §16.3 item 4 and no longer a deviation, but writing nothing on exit 1 still goes beyond design §6, which only says plan exits 1.
 4. **apply's "findings differ" check compares the findings that gate (T6):** blocking, inconclusive and `BYPASS-001`, keyed by code, kind, namespace and name. File paths, line numbers, details and ignore-file path targets differ legitimately when apply recomputes from `objects[].desired` instead of the files.
 5. **Two new finding codes (T1):** `WAVE-002` and `OWN-001`, as in "Contracts added".
 6. **Waves gate only policies that have a `resource` (T5).** A candidate-only policy is evaluated per cluster, so it is not wave-gated.
@@ -202,26 +211,28 @@ Each is marked "DESIGN DEVIATION:" in the task that makes it.
 15. **uninstall verifies before it deletes (T12):** it stops with exit 4 if garbage collection does not release every child, and with exit 1 if policies re-appear (a GitOps applier), before removing VAPs or CRDs.
 16. **doctor's M0 checks (T8)** include a Flux applier check (`spec.serviceAccountName`) and only an informational Argo CD warning, because AppProjects are not readable with `nomothetes-view`. Both warnings say that such an applier is usually cluster-admin, so the authorizer VAP is inert for it (design §3).
 17. **Revert in plan and apply reads HEAD's Git history of the layout path (T19).** The design's rule is "contentHash equals an earlier `resource` on the base branch", and only `lint --changed` and `verify` have a base branch. `plan` and `apply` read up to `lint.HistoryLimit` commits of HEAD that touched the policy's layout path for the target cluster, in `--repo`. They use the layout path, not the path given to `plan`, because `apply` has only `objects[].desired`; so both read the same history, each from its own `--repo`. The newest commits that already hold the new resource are skipped, so committing a change does not make it its own Revert. Local history is no stronger than the working tree (anyone who can commit can shape it), so this only removes friction on the dev and stage clusters that `apply` accepts; GitOps delivery stays gated by `verify`, which reads the base branch.
+18. *Resolved 2026-12-03; not a deviation.* **Consents are bound to `render.DesiredSpecHash`, which covers `spec.resource` and `spec.candidate` together (T6, T10).** Design §16.3 item 3, as clarified on 2026-12-03, says the hash covers `resource` and `candidate` together, so this is the design (M0.01 Appendix B item 18, resolved). `apply` binds the plan's consents to each object's hash, and PR.md prints the line with the hash of the spec written to the file, so a change to the candidate also needs a new line.
 
 ### Open questions for the owner
 
-1. **Inconclusive plans.** With exit 3 (for example a ClusterNetworkPolicy is served, or nomothetes-info is stale) plan writes no file, so apply is impossible on such clusters in M0. That follows principle 6. Should a consent such as `--accept inconclusive` exist instead?
+1. **Inconclusive plans (resolved 2026-12-03, design §16.3 item 4).** `--accept inconclusive` exists and clears only EVAL-001 to EVAL-004 (M0.01-T13). `plan` writes a plan file on exit 3 when `findings.Cleared` holds, that is when the consent covers every inconclusive finding (T5); WAVE-002 takes no consent, so a plan with it still writes no file. `apply` recomputes, goes ahead only when `Cleared` holds again, and exits 3 after the write (T6). The consent is recorded in the plan, the bound `consents` annotation and `status.appliedBy.consents`, which `nomo status` shows (T7, T15).
 2. **"Own stage" for fleet copies.** gitops write starts a new cluster's copy as a candidate (deviation 8). Confirm, or say which stage a new cluster should start at.
 3. **PR.md location.** `<repo>/PR.md` can be committed by `git add -A`. Should the default be outside the repository?
 4. **`--all-contexts`.** Kubeconfig contexts (as built) or the workspace's clusters?
 5. **Direct apply to a `delivery: gitops` dev cluster.** apply refuses only prod and unknown clusters (design). Should it also refuse a cluster whose workspace delivery is `gitops`?
-6. **Kubernetes 1.30 floor** (inherited from M0.01, Appendix A.5): the envtest suite here runs on 1.30.3 and passes.
+6. **Kubernetes floor (resolved 2026-12-03, design §16.3 item 1): 1.33.** The envtest suite runs on 1.33.0, 1.36.2 and 1.37.0 (T13), and `doctor`'s `api` check uses `version.KubernetesSupported` and names `version.KubernetesFloor` (T8). The DGX Spark (single-node k3s `v1.33.13+k3s2`, Cilium 1.18.17, arm64) is a manual floor cluster that M0.09 runs and that never gates CI; `doctor`'s test includes its `GitVersion`.
 7. **Ordering with M0.04.** T18 adds the `query-api-exposure` doctor check that M0.04 lists M0.07 as a reader of. It is a separate, gated task because M0.04 and M0.07 can run in parallel.
-8. **Revert in plan and apply (index open question 4).** `classify` labels a change Revert only when `Input.EarlierResourceHashes` holds the new resource's contentHash (M0.05). Without history, a file restored by `nomo rollback` is labelled by its effect (WidenOnly, Narrowing, SelectorAdds or DenyOrL7) and may need `--accept narrowing`, `unshadowed` or `deny-l7`, although design §6 says the result "is classified as Revert". T19 implements the recommended answer: `plan` and `apply` read HEAD's history of the layout path from `--repo` (DESIGN DEVIATION 17), and `apply` refuses with exit 5 when its own recomputation disagrees. `apply` never trusts a Revert label from the plan file. If the owner prefers to accept consents for rollbacks in M0, skip T19 and leave M0.09-T8 as it is. If T19 stays, M0.09-T8 must change in the same pull request (see "Changes other plans must make").
+8. **Revert in plan and apply (index open question 4).** `classify` labels a change Revert only when `Input.EarlierResourceHashes` holds the new resource's contentHash (M0.05). Without history, a file restored by `nomo rollback` is labelled by its effect (WidenOnly, Narrowing, SelectorAdds or DenyOrL7) and may need `--accept narrowing`, `unshadowed` or `deny-l7`, although design §6 says the result "is classified as Revert". T19 implements the recommended answer: `plan` and `apply` read HEAD's history of the layout path from `--repo` (DESIGN DEVIATION 17), and `apply` refuses with exit 5 when its own recomputation disagrees. `apply` never trusts a Revert label from the plan file. *Resolved 2026-12-03 (design §16.3 item 5): rollbacks are Reverts, so T19 stays,* and M0.09-T8 must change in the same pull request ("Changes other plans must make", item 1).
 9. **doctor RBAC checks from M0.04's notes.** M0.04 asks doctor to flag RoleBindings in `nomothetes-system` that grant edit, admin or Secret read (design §9) and to list non-admin subjects that can write VAPs or bindings. Neither is in T8: `nomothetes-view` cannot list RoleBindings, and the risk (proxy access, Secrets in that namespace) starts with M1's query API and recorder. Add them in M1, or now with a `skip` when RBAC objects are not readable?
-10. **Consents in GitOps (index open question 3).** M0.05's `lint --changed` and `verify` clear CLS-002 and CLS-003 only through the `policy.nomothetes.io/consents` annotation in the repository file. T10 implements the recommended option (b): `gitops write` keeps a `consents` value already in the file when it rewrites it, and still never copies the plan's consents (the plan file is untrusted). PR.md lists, per file, the exact annotation line `verify` needs for its CLS-002 and CLS-003 findings and whether the file has it, and flags a kept value the change does not need, because it would silently clear the next such change in that file. M0.05 is unchanged, and M0.08 keeps asking before Claude adds the line. If the owner picks (a), the "keep" block in `gitopsObject` instead sets `ann[v1alpha1.AnnotationConsents]` to `findings.FormatConsents(slices.DeleteFunc(slices.Clone(in.Plan.Consents), func(c findings.Consent) bool { return c == findings.ConsentUnshadowed }))` when that is not empty, and `kept` takes the same value. If (c), M0.05 removes CLS-002 and CLS-003 from `verify.GateCodes`, and T10's consents section can go.
+10. **Consents in GitOps (resolved 2026-12-03, design §16.3 item 3: option (b), bound to content).** M0.05's `lint --changed` and `verify` clear CLS-002 and CLS-003 only through entries of the `policy.nomothetes.io/consents` annotation in the repository file that are bound to `render.DesiredSpecHash` of that file's spec (`<consent>@sha256:<hash>`). T10: `gitops write` keeps a value already in the file verbatim, never writes or changes one, and never copies the plan's consents (the plan file is untrusted). PR.md prints, per file, the exact line `verify` needs, `policy.nomothetes.io/consents: <findings.FormatConsentAnnotation(findings.BindConsents(needed, hash))>`, says whether the file's entries for this spec cover it, and flags entries bound to an earlier spec, which clear nothing. A kept entry can no longer approve a later change, because the later change has another hash. Only the human adds the line; Claude never writes it, and M0.08's hook asks when it tries.
 11. **The bypass line.** One form for M0: M0.05's `GATE BYPASSED BY ANNOTATION: <text> (<object>)`. T2 (`Summary`) and T15 (the `status` table) print it. The line names no context, as in lint and verify; with several contexts the `status` rows show where each policy lives. PR.md keeps its bold banner, because its text must stay in an indented block to be inert Markdown. M0.08-T4 changes to match (see below).
+12. **Consents from a policy file in `plan` and `apply` (resolved 2026-12-03, design §16.3 item 3).** Only `verify` reads the `consents` annotation. `plan` and `apply` take consents only from `--accept`, which the human types, and `apply` writes the bound annotation as a record, replacing any existing value (T6). This agrees with design §6 (`plan` consents come from `--accept`; `apply` checks "a consent recorded in the plan") and §7 (consent never comes from files or annotations). So `plan` and `apply` never honour a `consents` entry in a policy file, even one bound to its spec, and `Compute` does not change: it never adds `lint.HonouredConsents`. A file that carries the bound line PR.md printed therefore still needs `--accept` for a direct apply to a dev cluster.
 
 ### Changes other plans must make
 
 This plan edits only its own file. These changes belong to other plans. Make each in the same pull request as the task named.
 
-1. **M0.09-T8 (`test/e2e/rollback_test.go`), with T19.** With history, v3 restores content that the rollback replaced, so `plan` labels it Revert (REV-001) and `plan`'s consent check no longer matches `ConsentNarrowing`. Give `narrow` the consents to expect. Replace:
+1. **M0.09-T8 (`test/e2e/rollback_test.go`), with T19.** Required: design §16.3 item 5 keeps T19 (rollbacks are Reverts), and M0.01 Appendix D.2 lists this follow-up for M0.09. *Applied in the M0.09 plan on 2026-12-03: its T8 `narrow` helper now takes the consents below.* With history, v3 restores content that the rollback replaced, so `plan` labels it Revert (REV-001) and `plan`'s consent check no longer matches `ConsentNarrowing`. Give `narrow` the consents to expect. Replace:
 
    ```go
    	narrow := func(t *testing.T, msg string) {
@@ -243,7 +254,8 @@ This plan edits only its own file. These changes belong to other plans. Make eac
 
    Then call `narrow(t, "v2: drop b", findings.ConsentNarrowing)` in the `rollback` subtest and `narrow(t, "v3: drop b again")` in the `git revert` subtest, with the comment `// v2's content was replaced by the rollback, so restoring it is a Revert (M0.07-T19).` In the test's doc comment and the task's intro, add: "v3 repeats v2 after the rollback: a Revert, no consent."
 2. **M0.08-T4 (the gate), with T2.** When `planfile.Summary` succeeds, the hook stops printing its own `GATE BYPASSED BY ANNOTATION:` line. It moves Summary's lines that start with `GATE BYPASSED BY ANNOTATION: ` to the top of its reason instead, and for `nomo gitops write` it replaces Summary's leading `nomo apply:` with `nomo gitops write:`. It keeps its own bypass line only in `fallbackSummary`. Its fixture "bypass annotation comes first" and its fake Summary follow the new form.
-3. **M0.05:** no change. Option (b) of index open question 3 leaves `verify.GateCodes` as it is, and M0.05 already defines the bypass form and keeps `VER-001` in `catalogue_verify.go`.
+3. **M0.05, with T10:** `lint.HonouredConsents(p v1alpha1.PolicyObject) []findings.Consent` must exist as M0.05's contract table states (*done: M0.05-T9 defines it in `internal/lint/changed.go`, 2026-12-03*) (the consents of the file's annotation bound to its `render.DesiredSpecHash`, minus `unshadowed`). T10 calls it, so PR.md's "present" is exactly what `verify` honours. Nothing else: `verify.GateCodes` stays as it is, M0.05 defines the bypass form and keeps `VER-001` in `catalogue_verify.go`, and VER-001 keeps no consent.
+4. **M0.08:** nothing for this plan's 2026-12-03 changes. The gate shows `Summary`'s new `NOT EVALUATED:` line as it is (it does not start with `GATE BYPASSED BY ANNOTATION: `), and SKILL.md's "copy the line from PR.md" matches T10's "Consents the verify job reads" table.
 
 ## Tasks
 
@@ -293,6 +305,11 @@ func TestDeliveryCodes(t *testing.T) {
 	}
 	if ExitCode([]Finding{New(OWN001, Observed{})}, FailOnWarning) != exitcode.Blocking {
 		t.Error("OWN-001 must fail under --fail-on warning")
+	}
+	// WAVE-002 is a trust finding: no consent clears it, not even
+	// inconclusive (design §16.3 item 4), so plan writes no plan file.
+	if w := ApplyConsents([]Finding{New(WAVE002, Observed{})}, PlanConsents); w[0].Consented || Cleared(w, FailOnBlocking) {
+		t.Error("no consent may clear WAVE-002")
 	}
 }
 ```
@@ -344,7 +361,7 @@ gofmt -l internal/findings
 go test ./internal/findings/
 ```
 
-Expected: `gofmt -l` prints nothing; `ok  	github.com/nomothetes/nomothetes/internal/findings`. The M0.01 catalogue tests (well-formed codes, consents only on blocking codes, valid milestone) also cover the new entries.
+Expected: `gofmt -l` prints nothing; `ok  	github.com/nomothetes/nomothetes/internal/findings`. The M0.01 catalogue tests (well-formed codes; consents only on blocking codes and, as `inconclusive`, on the EVAL-* codes; no consent on any other inconclusive code; valid milestone) also cover the new entries, so WAVE-002 can never take `inconclusive` (design §16.3 item 4).
 
 **Step 6: Commit.**
 
@@ -355,7 +372,8 @@ refactor(contract): add WAVE-002 and OWN-001 finding codes
 
 CONTRACT CHANGE for M0.07. WAVE-002 (inconclusive) is an earlier-wave
 status the operator did not write for the current generation; design
-section 6 says such a gate exits 3. OWN-001 (warning) is a live policy
+section 6 says such a gate exits 3, and no consent clears it, not even
+inconclusive (design 16.3 item 4). OWN-001 (warning) is a live policy
 that Argo CD or Flux manages; design section 6 says plan warns.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -364,9 +382,11 @@ EOF
 
 ### M0.07-T2: The plan summary
 
-`Summary` is the text a human sees before anything is written: `apply` prints it on a TTY, and the M0.08 gate hook uses it as its `ask` reason. It reads only `objects[].desired`, so it shows exactly what apply will write. Gate annotations of every object come first, so the 1 KiB cap never hides a bypass. Every untrusted token is sanitized and capped at 60 runes.
+`Summary` is the text a human sees before anything is written: `apply` prints it on a TTY, and the M0.08 gate hook uses it as its `ask` reason. Everything it says about the policies comes only from `objects[].desired`, so it shows exactly what apply will write; the consents and the not-evaluated codes come from the rest of the plan. Gate annotations of every object come first, so the 1 KiB cap never hides a bypass. Every untrusted token is sanitized and capped at 60 runes.
 
 A bypass prints in the one M0 form that M0.05 defines: `GATE BYPASSED BY ANNOTATION: <text> (<object>)`, where `<text>` is the `accepted` annotation after `sanitize.String` (capped at 200 runes) and `<object>` is `<ns>/<name>`, or `<name>` for a cluster-scoped policy. Each such line starts a line, so the gate hook can move it to the top of its reason (M0.08-T4). The first line stays `nomo apply: ...`; the hook rewrites it for `gitops write`.
+
+A plan written with `--accept inconclusive` (design §16.3 item 4) has a `NOT EVALUATED: <codes> (...)` line right after the consents line, listing the codes of its inconclusive findings, so the human sees before anything else what nomo could not evaluate. The codes come from the plan's findings, which anyone can rewrite; `apply` recomputes them and refuses with `FindingsChanged` when they differ (T6), so the line shown at apply's prompt has been checked.
 
 For an update (resource and candidate), allow and deny rules are listed as `+` (in the candidate only) or `-` (in the resource only), so a changed deny rule shows even when the number of rules stays the same (design §7: "deny and `enableDefaultDeny` changes"). When the candidate's selector differs from the resource's, both are shown. For a resource-only policy, its allow and deny rules are listed as they are, because the plan holds no older version.
 
@@ -586,6 +606,31 @@ func TestSummaryBypassLineForm(t *testing.T) {
 	}
 }
 
+// Design §16.3 item 4: a plan written with --accept inconclusive names, near
+// the top, the results nomo could not evaluate.
+func TestSummaryNamesWhatWasNotEvaluated(t *testing.T) {
+	spec := map[string]any{"candidate": cnp(map[string]any{"endpointSelector": map[string]any{}})}
+	fs := findings.ApplyConsents([]findings.Finding{
+		findings.New(findings.EVAL004, findings.Observed{}),
+		findings.New(findings.EVAL001, findings.Observed{Name: "a"}),
+		findings.New(findings.EVAL001, findings.Observed{Name: "b"}),
+		findings.New(findings.CNP005, findings.Observed{}),
+	}, []findings.Consent{findings.ConsentInconclusive})
+	p := &Plan{Consents: []findings.Consent{findings.ConsentInconclusive}, Findings: fs,
+		Objects: []Object{summaryObject(t, "shop", "api", nil, spec)}}
+	got, err := Summary(p, "dev-us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "consents: inconclusive\nNOT EVALUATED: EVAL-001,EVAL-004 (consent inconclusive; apply recomputes them)\n"; !strings.Contains(got, want) {
+		t.Errorf("summary lacks %q:\n%s", want, got)
+	}
+	p.Findings, p.Consents = nil, nil
+	if got, _ = Summary(p, "dev-us"); strings.Contains(got, "NOT EVALUATED") {
+		t.Errorf("a plan without inconclusive findings has no NOT EVALUATED line:\n%s", got)
+	}
+}
+
 func TestSummaryRejectsBadDesired(t *testing.T) {
 	p := &Plan{Objects: []Object{{Name: "x", Desired: json.RawMessage(`not json`)}}}
 	if _, err := Summary(p, "dev-us"); err == nil {
@@ -600,7 +645,7 @@ func TestSummaryRejectsBadDesired(t *testing.T) {
 go test ./internal/planfile/
 ```
 
-Expected: FAIL. Five tests stop with `planfile: Summary not implemented (work package M0.07)` from the stub; `TestSummaryRejectsBadDesired` passes by accident.
+Expected: FAIL. Six tests stop with `planfile: Summary not implemented (work package M0.07)` from the stub; `TestSummaryRejectsBadDesired` passes by accident.
 
 **Step 3: Delete the stub and write the implementation.** `MaxSummaryBytes` moves from the stub into `summary.go`.
 
@@ -644,11 +689,14 @@ const (
 // resource's, when the candidate changes it), allow and deny rules added or
 // removed (candidate against resource), enableDefaultDeny changes, every
 // consent and gate-satisfying annotation,
-// and workspaceName ("" prints UnknownWorkspaceName). Gate annotations of all
-// objects come first, so truncation never hides them. A bypass uses the one
-// M0 form, "GATE BYPASSED BY ANNOTATION: <text> (<object>)" (M0.05), at the
-// start of a line. Every untrusted string is sanitized and capped. The
-// result is at most MaxSummaryBytes.
+// and workspaceName ("" prints UnknownWorkspaceName). Two lines come from
+// the rest of the plan: the consents, and the codes of its inconclusive
+// findings (design §16.3 item 4), which apply recomputes before it writes.
+// Those and the gate annotations of all objects come first, so truncation
+// never hides them. A bypass uses the one M0 form, "GATE BYPASSED BY
+// ANNOTATION: <text> (<object>)" (M0.05), at the start of a line. Every
+// untrusted string is sanitized and capped. The result is at most
+// MaxSummaryBytes.
 func Summary(p *Plan, workspaceName string) (string, error) {
 	if workspaceName == "" {
 		workspaceName = UnknownWorkspaceName
@@ -673,6 +721,9 @@ func Summary(p *Plan, workspaceName string) (string, error) {
 		consents = findings.FormatConsents(p.Consents)
 	}
 	fmt.Fprintf(&b, "consents: %s\n", consents)
+	if ne := notEvaluated(p.Findings); ne != "" {
+		fmt.Fprintf(&b, "NOT EVALUATED: %s (consent inconclusive; apply recomputes them)\n", ne)
+	}
 	for _, po := range objs {
 		ann := nestedMap(po.obj, "metadata", "annotations")
 		ref := objectRef(po.o)
@@ -693,6 +744,19 @@ func Summary(p *Plan, workspaceName string) (string, error) {
 		summarizeObject(&b, po.o, po.obj)
 	}
 	return capBytes(b.String(), MaxSummaryBytes), nil
+}
+
+// notEvaluated returns the codes of the plan's inconclusive findings,
+// sorted, without duplicates and comma-separated, or "" when there are none.
+func notEvaluated(fs []findings.Finding) string {
+	var codes []string
+	for _, f := range fs {
+		if f.Severity == findings.Inconclusive {
+			codes = append(codes, tok(string(f.Code)))
+		}
+	}
+	slices.Sort(codes)
+	return strings.Join(slices.Compact(codes), ",")
 }
 
 func summarizeObject(b *strings.Builder, o Object, obj map[string]any) {
@@ -1034,8 +1098,9 @@ feat(planfile): implement the plan summary
 
 Summary renders objects[].desired for the apply prompt and the gate
 hook: gate annotations first, selector, allows added or removed, deny
-and enableDefaultDeny changes, consents and the workspace cluster name,
-sanitized and capped at 1024 bytes. Bypasses use the one M0 form,
+and enableDefaultDeny changes, consents, what was not evaluated under
+consent inconclusive (design 16.3 item 4) and the workspace cluster
+name, sanitized and capped at 1024 bytes. Bypasses use the one M0 form,
 "GATE BYPASSED BY ANNOTATION: <text> (<object>)". Removes the M0.01 stub.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1997,11 +2062,11 @@ EOF
 3. lint (M0.05), with the workspace layout only when `LintLayout` is set.
 4. Per policy: the live object (uid, resourceVersion, generation, spec-and-annotations hash), the changed paths, the classify labels and their findings (`CLS-001` for FirstPolicy and SelectorAdds, which needs `--accept unshadowed` before M2), `BYPASS-001`, `ADOPT-001`, `OWN-001`, and `CNP-012` when a candidate meets a cluster that is not shadow-safe.
 5. check (M0.06).
-6. Waves: for a target in a later wave, every earlier-wave cluster must hold each planned policy that has a resource, with the same resource contentHash and `Accepted=True`, else `WAVE-001` (consent `out-of-order`). A status the operator did not write for the current generation is `WAVE-002` (exit 3). An unreachable cluster is exit 4 unless `out-of-order` is given. DESIGN DEVIATION 6: candidate-only policies are not wave-gated.
+6. Waves: for a target in a later wave, every earlier-wave cluster must hold each planned policy that has a resource, with the same resource contentHash and `Accepted=True`, else `WAVE-001` (consent `out-of-order`). A status the operator did not write for the current generation is `WAVE-002` (exit 3), which no consent clears, `inconclusive` included. An unreachable cluster is exit 4 unless `out-of-order` is given. DESIGN DEVIATION 6: candidate-only policies are not wave-gated.
 7. The Strict dry-run. DESIGN DEVIATION 2 explains the copies. With `DryRunIfPermitted` (plan), it runs only when SelfSubjectAccessReview allows creating the policy and every child kind; otherwise it is `deferred` to apply. A server refusal (400, 403, 404, 409, 422, 405, kind not served) is `SPEC-004` with the server text under `observed`; anything else is exit 4.
 8. Consents mark findings; `.nomo/ignore.yaml` hides non-blocking ones; duplicates (same code, object and detail) are dropped; findings are sorted.
 
-`Plan` wraps `Compute`, builds the plan file of M0.01 T17 and writes it with mode 0600. DESIGN DEVIATION 3: it writes only when the exit code is 0. `ApplyCommand` is the exact line Claude hands to the human (design §7), with the path shell-quoted.
+`Plan` wraps `Compute`, builds the plan file of M0.01 T17 and writes it with mode 0600 when `findings.Cleared` holds (design §16.3 item 4): exit 0, or exit 3 with every inconclusive finding consented. Only the EVAL-* codes take `--accept inconclusive`, so WAVE-002 still stops the plan; a written plan records the consent in `consents` and its findings as `consented`. DESIGN DEVIATION 3: exit 1 writes no file. `ApplyCommand` is the exact line Claude hands to the human (design §7), with the path shell-quoted.
 
 **Files:**
 - Create: `internal/delivery/deliverytest/fakes.go`, `internal/delivery/compute.go`, `internal/delivery/skew.go`, `internal/delivery/dryrun.go`, `internal/delivery/waves.go`, `internal/delivery/plan.go`
@@ -2574,6 +2639,53 @@ func TestPlanWritesOnlyWhenPassing(t *testing.T) {
 
 	if _, err := delivery.Plan(context.Background(), in, "other", out, findings.FailOnBlocking); exitcode.Code(err) != exitcode.Usage {
 		t.Fatalf("a context other than the cluster's must be a usage error, got %v", err)
+	}
+}
+
+// Design §16.3 item 4: --accept inconclusive lets plan write a plan file on
+// exit 3, but only when it covers every inconclusive finding. It clears the
+// EVAL-* family only, so WAVE-002 (a trust finding) still stops the plan.
+func TestPlanWritesOnExit3OnlyWithConsentInconclusive(t *testing.T) {
+	c := dt.NewCluster(t, dt.Options{Kube: []runtime.Object{dt.InfoConfigMap("1.20.5", true, now)}})
+	obs := findings.Observed{Kind: "ManagedPolicy", Namespace: "shop", Name: "api"}
+	eval := findings.New(findings.EVAL001, obs)
+	both := []findings.Consent{findings.ConsentInconclusive, findings.ConsentUnshadowed}
+	cases := []struct {
+		name     string
+		check    []findings.Finding
+		consents []findings.Consent
+		written  bool
+	}{
+		{"cannot evaluate, no consent", []findings.Finding{eval}, []findings.Consent{findings.ConsentUnshadowed}, false},
+		{"cannot evaluate, consent inconclusive", []findings.Finding{eval}, both, true},
+		{"a trust finding takes no consent", []findings.Finding{eval, findings.New(findings.WAVE002, obs)}, both, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "plan.json")
+			in := input(t, c, candidateMP, dt.Deps(nil, tc.check))
+			in.Consents = tc.consents
+			r, err := delivery.Plan(context.Background(), in, dt.DefaultContext, out, findings.FailOnBlocking)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.ExitCode != exitcode.Inconclusive || (r.Path != "") != tc.written {
+				t.Fatalf("exit=%d path=%q, want exit 3 and written=%v (findings %v)", r.ExitCode, r.Path, tc.written, codes(r.Computed.Findings))
+			}
+			if _, err := os.Stat(out); (err == nil) != tc.written {
+				t.Fatalf("plan file: %v, want written=%v", err, tc.written)
+			}
+			if !tc.written {
+				return
+			}
+			p, _, err := planfile.Read(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(p.Consents, findings.ConsentInconclusive) || !slices.Contains(codes(p.Findings), "EVAL-001(consented)") {
+				t.Fatalf("the plan must record the consent: consents=%v findings=%v", p.Consents, codes(p.Findings))
+			}
+		})
 	}
 }
 
@@ -3329,14 +3441,18 @@ type PlanResult struct {
 	Plan     *planfile.Plan
 	ExitCode int
 	// Path and SHA256 are set when the plan file was written. It is written
-	// only when ExitCode is 0, so apply never sees a plan that fails.
+	// only when findings.Cleared holds: exit 0, or exit 3 with every
+	// inconclusive finding consented (--accept inconclusive, which clears
+	// only EVAL-001 to EVAL-004). apply recomputes and checks it again.
 	Path   string
 	SHA256 string
 }
 
-// Plan computes a plan for contextName and, when it passes, writes it to
-// out. Blocking findings without consent give exit 1 and inconclusive
-// findings exit 3; neither writes a file.
+// Plan computes a plan for contextName and writes it to out when
+// findings.Cleared holds (design §6 and §16.3 item 4). Blocking findings
+// without consent give exit 1 and write no file. Inconclusive findings give
+// exit 3; the file is written only when --accept inconclusive covers every
+// one of them, which it never does for a trust finding such as WAVE-002.
 func Plan(ctx context.Context, in ComputeInput, contextName, out string, failOn findings.FailOn) (*PlanResult, error) {
 	if contextName == "" || contextName != in.Cluster.Context {
 		return nil, exitcode.Usagef("plan needs exactly one --context")
@@ -3366,10 +3482,11 @@ func Plan(ctx context.Context, in ComputeInput, contextName, out string, failOn 
 		Consents:   consents,
 	}
 	r := &PlanResult{Computed: comp, Plan: p, ExitCode: findings.ExitCode(comp.Findings, failOn)}
-	if len(objects) == 0 && r.ExitCode == exitcode.Pass {
+	cleared := findings.Cleared(comp.Findings, failOn)
+	if len(objects) == 0 && cleared {
 		return nil, exitcode.Usagef("no ManagedPolicy or ClusterManagedPolicy to plan")
 	}
-	if r.ExitCode != exitcode.Pass {
+	if !cleared {
 		return r, nil
 	}
 	sum, err := planfile.Write(out, p)
@@ -3421,7 +3538,9 @@ feat(delivery): add the plan pipeline
 
 Compute runs document checks, lint, live state and classification,
 check, waves (WAVE-001, WAVE-002) and the Strict dry-run, shared by plan
-and apply. Plan writes the plan file only when it passes.
+and apply. Plan writes the plan file only when findings.Cleared holds:
+exit 0, or exit 3 with --accept inconclusive covering every
+inconclusive finding (design 16.3 item 4).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -3439,20 +3558,22 @@ EOF
 | `ClusterChanged` | the kube-system uid differs from the plan's cluster uid |
 | `ProdCluster` | the workspace resolves the cluster to prod, or does not know it (no workspace counts as unknown) |
 | `LiveChanged` | a live policy was created, deleted, re-created or edited since the plan (uid, generation, spec-and-annotations hash), or it is being deleted (`deletionTimestamp` set), or the precondition of the write fails, or the object to adopt changed |
-| `UnconsentedFinding` | recomputation finds a blocking finding the plan has no consent for |
+| `UnconsentedFinding` | `findings.Cleared` is false for the recomputed findings: a blocking finding the plan has no consent for, or an inconclusive one its consents do not clear (only EVAL-* take `inconclusive`; WAVE-002 takes none) |
 | `FindingsChanged` | the recomputed gate findings differ from the plan file's (DESIGN DEVIATION 4) |
 | `NeedsConfirmation` | no terminal and no `--yes` |
 | `NotConfirmed` | the name typed at the prompt is not the workspace cluster name |
 
-Recomputation is `Compute` with the plan's consents, `DryRunAlways` and no layout lint, run on documents rebuilt from `objects[].desired`. The planner and the applier may differ (plans are normally made with Claude's read-only credential); both are in the result.
+Recomputation is `Compute` with the plan's consents, `DryRunAlways` and no layout lint, run on documents rebuilt from `objects[].desired`. `apply` goes ahead only when `findings.Cleared` holds for the recomputed findings, as `plan` required (design §16.3 item 4): the plan file is untrusted, so a plan edited to drop `inconclusive`, or one that meets a new cannot-evaluate result, is refused. The planner and the applier may differ (plans are normally made with Claude's read-only credential); both are in the result.
 
-After confirmation, `Apply` labels any object named by an `adopt` annotation with `policy.nomothetes.io/adoptable`, using the applier's credential and a uid precondition (design §3, step 4). Then it writes each policy with the annotations `applied-by` (the applier's SelfSubjectReview username, which the authorizer VAP checks), `consents` and `plan-hash`.
+After confirmation, `Apply` labels any object named by an `adopt` annotation with `policy.nomothetes.io/adoptable`, using the applier's credential and a uid precondition (design §3, step 4). Then it writes each policy with the annotations `applied-by` (the applier's SelfSubjectReview username, which the authorizer VAP checks), `plan-hash` and `consents`.
+
+The `consents` annotation is bound to content (design §16.3 items 3 and 4): for each object it is `findings.FormatConsentAnnotation(findings.BindConsents(plan.consents, render.DesiredSpecHash(spec)))`, for example `inconclusive@sha256:9f86...,unshadowed@sha256:9f86...`. The operator (M0.03) copies to `status.appliedBy.consents` only the entries bound to the hash of the spec it holds, so a later change to the resource or the candidate leaves them in place but inert. A plan without consents writes no `consents` annotation. `plan` and `apply` take consents only from `--accept`, recorded in the plan (design §6), never from a policy file: any `applied-by`, `consents` or `plan-hash` annotation that `objects[].desired` copied from a file is dropped before `apply` adds its own, so the written value replaces any existing one (design §16.3 item 3; open question 12, resolved). The bound values are computed before the confirmation prompt, so a spec that cannot be hashed or a consent that cannot be bound is refused (`PlanUnreadable`) before anything is written. The hash covers `spec.resource` and `spec.candidate` together, as design §16.3 item 3 says; this is the design, not a deviation (deviation 18 and M0.01 Appendix B item 18, both resolved 2026-12-03).
 
 DESIGN DEVIATION 1: the write is a Create for a policy the plan did not see and a PUT with the planned uid and resourceVersion for one it saw, both Strict, field manager `nomothetes-cli`; see "Design deviations in this plan". A PUT replaces all of metadata, so the update copies the live object's `finalizers` and `ownerReferences`, which other controllers own and the plan never shows. A policy that is being deleted is refused instead: during `uninstall --keep-enforcing` it carries the `orphan` finalizer, and a PUT that dropped it would let garbage collection delete the children instead of orphaning them.
 
 The result item keeps the planner (read from the plan file), the applier (SelfSubjectReview) and the workspace cluster name under `observed`, because nomo did not compute them. Findings and the exit code go into the envelope, not into the item.
 
-Finally `Apply` waits up to `--timeout` (default 2 minutes) for each policy's Ready condition to settle: current generation, written by the operator, True or False. Ready=True with reason `AppliedUnverified` is reported with `verified: false`. Exit codes after a write: 0 when all are Ready=True, 1 when any is Ready=False, 3 when any did not settle.
+Finally `Apply` waits up to `--timeout` (default 2 minutes) for each policy's Ready condition to settle: current generation, written by the operator, True or False. A held update has not settled: design §16.3 item 2 keeps the live child untouched while Cilium gives no verdict, with `Accepted=Unknown Pending` and `Ready=False NotAccepted` (M0.01-T5), so `apply` keeps waiting and reports `Unknown` (`Pending`) at the timeout instead of a failure. Ready=True with reason `AppliedUnverified` is reported with `verified: false`. Exit codes after a write: 1 when any is Ready=False; otherwise 3 when any did not settle, or when the recomputed findings hold an inconclusive finding that `inconclusive` consented (as for `plan`, a consented inconclusive finding still exits 3, because nomo could not evaluate that part: M0.01 `findings.ExitCode`); otherwise 0.
 
 **Files:**
 - Create: `internal/delivery/refusal.go`, `internal/delivery/apply.go`
@@ -3467,9 +3588,11 @@ package delivery_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -3488,6 +3611,7 @@ import (
 	"github.com/nomothetes/nomothetes/internal/exitcode"
 	"github.com/nomothetes/nomothetes/internal/findings"
 	"github.com/nomothetes/nomothetes/internal/planfile"
+	"github.com/nomothetes/nomothetes/internal/render"
 	"github.com/nomothetes/nomothetes/internal/workspace"
 )
 
@@ -3500,6 +3624,13 @@ clusters:
 // (not a dry-run), every Get of it shows generation 5 and the operator's
 // Ready status with the given reason.
 func operatorSim(status, reason string) *interceptor.Funcs {
+	conds := dt.Ready()
+	conds[0].Status, conds[0].Reason = status, reason
+	return operatorWrites(conds)
+}
+
+// operatorWrites is operatorSim with every condition given.
+func operatorWrites(conds []dt.Condition) *interceptor.Funcs {
 	written := false
 	isWrite := func(obj client.Object, dryRun []string) {
 		if u, ok := obj.(*unstructured.Unstructured); ok && u.GetKind() == v1alpha1.KindManagedPolicy && len(dryRun) == 0 {
@@ -3528,8 +3659,6 @@ func operatorSim(status, reason string) *interceptor.Funcs {
 				return nil
 			}
 			u.SetGeneration(5)
-			conds := dt.Ready()
-			conds[0].Status, conds[0].Reason = status, reason
 			dt.WithStatus(u, true, conds...)
 			return nil
 		}}
@@ -3543,8 +3672,9 @@ type applyEnv struct {
 }
 
 // newApply plans yaml with a read-only "claude" credential, then prepares
-// an apply by "alice" against a cluster holding live objects.
-func newApply(t *testing.T, yaml string, consents []findings.Consent, live []client.Object, intercept *interceptor.Funcs) *applyEnv {
+// an apply by "alice" against a cluster holding live objects. check is what
+// the fake check reports, to the planner and to the applier.
+func newApply(t *testing.T, yaml string, consents []findings.Consent, live []client.Object, intercept *interceptor.Funcs, check ...findings.Finding) *applyEnv {
 	t.Helper()
 	ws, err := workspace.Parse([]byte(devWS))
 	if err != nil {
@@ -3552,12 +3682,15 @@ func newApply(t *testing.T, yaml string, consents []findings.Consent, live []cli
 	}
 	info := []runtime.Object{dt.InfoConfigMap("1.20.5", true, now)}
 	planner := dt.NewCluster(t, dt.Options{User: "claude", Objects: live, Kube: info, Deny: []string{"managedpolicies"}})
-	pin := input(t, planner, yaml, dt.Deps(nil, nil))
+	pin := input(t, planner, yaml, dt.Deps(nil, check))
 	pin.Workspace, pin.Consents = ws, consents
 	out := filepath.Join(t.TempDir(), "plan.json")
 	r, err := delivery.Plan(context.Background(), pin, dt.DefaultContext, out, findings.FailOnBlocking)
-	if err != nil || r.ExitCode != 0 {
-		t.Fatalf("plan: %+v, %v (findings %v)", r, err, codes(r.Computed.Findings))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Path == "" {
+		t.Fatalf("plan wrote no file: exit %d, findings %v", r.ExitCode, codes(r.Computed.Findings))
 	}
 	p, raw, err := delivery.ReadPlan(out)
 	if err != nil {
@@ -3570,7 +3703,7 @@ func newApply(t *testing.T, yaml string, consents []findings.Consent, live []cli
 	applier := dt.NewCluster(t, dt.Options{User: "alice", Objects: fresh, Kube: info, Intercept: intercept})
 	return &applyEnv{plan: p, raw: raw, cluster: applier, in: delivery.ApplyInput{
 		Plan: p, Raw: raw, ExpectSHA256: canon.HexSHA256(raw), Yes: true,
-		Compute:  delivery.ComputeInput{Cluster: applier, Workspace: ws, Now: now.Add(time.Minute), Deps: dt.Deps(nil, nil)},
+		Compute:  delivery.ComputeInput{Cluster: applier, Workspace: ws, Now: now.Add(time.Minute), Deps: dt.Deps(nil, check)},
 		Timeout:  50 * time.Millisecond,
 		Interval: 10 * time.Millisecond,
 	}}
@@ -3587,6 +3720,9 @@ func liveAPI() *unstructured.Unstructured {
 
 func TestApplyUpdatesWithPreconditionsAndAnnotations(t *testing.T) {
 	yaml := strings.Replace(resourceMP, "toPorts: [{ports: [{port: \"8080\", protocol: TCP}]}]", "toPorts: [{ports: [{port: \"8081\", protocol: TCP}]}]", 1)
+	// A consents line copied from a repository file is no consent to apply
+	// (design §6: consents come from the plan), so it never reaches the cluster.
+	yaml = strings.Replace(yaml, "  namespace: shop\n", "  namespace: shop\n  annotations:\n    policy.nomothetes.io/consents: narrowing@sha256:"+strings.Repeat("ab", 32)+"\n", 1)
 	e := newApply(t, yaml, nil, []client.Object{liveAPI()}, operatorSim("True", v1alpha1.ReasonReady))
 	res, err := delivery.Apply(context.Background(), e.in)
 	if err != nil {
@@ -3604,8 +3740,11 @@ func TestApplyUpdatesWithPreconditionsAndAnnotations(t *testing.T) {
 	}
 	got, _ := delivery.GetLive(context.Background(), e.cluster.Client, v1alpha1.KindManagedPolicy, "shop", "api")
 	ann := got.GetAnnotations()
-	if ann[v1alpha1.AnnotationAppliedBy] != "alice" || ann[v1alpha1.AnnotationPlanHash] != res.PlanHash || ann[v1alpha1.AnnotationConsents] != "" {
+	if ann[v1alpha1.AnnotationAppliedBy] != "alice" || ann[v1alpha1.AnnotationPlanHash] != res.PlanHash {
 		t.Fatalf("annotations = %v", ann)
+	}
+	if v, ok := ann[v1alpha1.AnnotationConsents]; ok {
+		t.Fatalf("a plan without consents writes no consents annotation, and the file's is dropped: %q", v)
 	}
 	if strings.Join(got.GetFinalizers(), ",") != "example.com/backup" {
 		t.Fatalf("the PUT must keep other controllers' finalizers, got %v", got.GetFinalizers())
@@ -3636,9 +3775,88 @@ func TestApplyCreatesAndReportsUnverified(t *testing.T) {
 		t.Fatalf("result = %+v %+v", res, o)
 	}
 	got, _ := delivery.GetLive(context.Background(), e.cluster.Client, v1alpha1.KindManagedPolicy, "shop", "api")
-	if got.GetAnnotations()[v1alpha1.AnnotationConsents] != "unshadowed" {
-		t.Fatalf("consents annotation = %v", got.GetAnnotations())
+	// design §16.3 item 3: each consent is bound to the planned spec's hash.
+	planned, err := delivery.SpecOf(mustObject(t, e.plan.Objects[0].Desired))
+	if err != nil {
+		t.Fatal(err)
 	}
+	h := desiredHash(t, planned)
+	if v := got.GetAnnotations()[v1alpha1.AnnotationConsents]; v != "unshadowed@"+h {
+		t.Fatalf("consents annotation = %q, want %q", v, "unshadowed@"+h)
+	}
+	if cs := honoured(t, got); !slices.Equal(cs, []findings.Consent{findings.ConsentUnshadowed}) {
+		t.Fatalf("consents honoured for the live spec = %v", cs)
+	}
+}
+
+// Design §16.3 item 4: a plan written with --accept inconclusive is applied
+// after apply recomputes the same cannot-evaluate finding and the plan's
+// consent clears it. The consent is bound into the annotation, and apply
+// exits 3: the write succeeded, but nomo could not evaluate that part.
+func TestApplyHonoursConsentInconclusive(t *testing.T) {
+	eval := findings.New(findings.EVAL001, findings.Observed{Kind: "ManagedPolicy", Namespace: "shop", Name: "api"})
+	both := []findings.Consent{findings.ConsentInconclusive, findings.ConsentUnshadowed}
+	e := newApply(t, candidateMP, both, nil, operatorSim("True", v1alpha1.ReasonReady), eval)
+	res, err := delivery.Apply(context.Background(), e.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExitCode != exitcode.Inconclusive || res.Objects[0].Action != "created" || res.Objects[0].Ready != "True" {
+		t.Fatalf("result = %+v %+v", res, res.Objects)
+	}
+	got, _ := delivery.GetLive(context.Background(), e.cluster.Client, v1alpha1.KindManagedPolicy, "shop", "api")
+	if cs := honoured(t, got); !slices.Equal(cs, both) {
+		t.Fatalf("consents honoured for the live spec = %v, want %v", cs, both)
+	}
+
+	// A plan edited to drop the consent is refused: apply recomputes, and
+	// EVAL-001 is no longer cleared.
+	e = newApply(t, candidateMP, both, nil, operatorSim("True", v1alpha1.ReasonReady), eval)
+	e.plan.Consents = []findings.Consent{findings.ConsentUnshadowed}
+	b, err := planfile.Encode(e.plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.in.Raw, e.in.ExpectSHA256 = b, canon.HexSHA256(b)
+	if _, err := delivery.Apply(context.Background(), e.in); refusalOf(t, err) != delivery.RefusalUnconsented {
+		t.Fatalf("refusal = %v, want UnconsentedFinding", err)
+	}
+	if got, _ := delivery.GetLive(context.Background(), e.cluster.Client, v1alpha1.KindManagedPolicy, "shop", "api"); got != nil {
+		t.Fatal("a refused apply must not write")
+	}
+}
+
+func mustObject(t *testing.T, b []byte) map[string]any {
+	t.Helper()
+	var obj map[string]any
+	if err := json.Unmarshal(b, &obj); err != nil {
+		t.Fatal(err)
+	}
+	return obj
+}
+
+func desiredHash(t *testing.T, s *v1alpha1.ManagedPolicySpec) string {
+	t.Helper()
+	h, err := render.DesiredSpecHash(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// honoured returns the consents of u's consents annotation that are bound
+// to its own spec, as the operator copies them to status (M0.03).
+func honoured(t *testing.T, u *unstructured.Unstructured) []findings.Consent {
+	t.Helper()
+	entries, err := findings.ParseConsentAnnotation(u.GetAnnotations()[v1alpha1.AnnotationConsents])
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := delivery.SpecOf(u.Object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return findings.ConsentsFor(entries, desiredHash(t, spec))
 }
 
 func TestApplyWaitOutcomes(t *testing.T) {
@@ -3651,6 +3869,17 @@ func TestApplyWaitOutcomes(t *testing.T) {
 	res, err = delivery.Apply(context.Background(), e.in)
 	if err != nil || res.ExitCode != exitcode.Inconclusive || res.Objects[0].Ready != "Unknown" {
 		t.Fatalf("no status in time must exit 3: %+v, %v", res, err)
+	}
+
+	// Design §16.3 item 2: a held update (Accepted=Unknown Pending,
+	// Ready=False NotAccepted) is waiting for Cilium, not failed.
+	held := dt.Ready()
+	held[0].Status, held[0].Reason = "False", v1alpha1.ReasonNotAccepted
+	held[2].Status, held[2].Reason = "Unknown", v1alpha1.ReasonPending
+	e = newApply(t, candidateMP, []findings.Consent{findings.ConsentUnshadowed}, nil, operatorWrites(held))
+	res, err = delivery.Apply(context.Background(), e.in)
+	if err != nil || res.ExitCode != exitcode.Inconclusive || res.Objects[0].Ready != "Unknown" || res.Objects[0].Reason != v1alpha1.ReasonPending {
+		t.Fatalf("a held update must exit 3 with Pending, not 1: %+v, %v", res, err)
 	}
 }
 
@@ -3708,6 +3937,9 @@ func TestApplyRefusals(t *testing.T) {
 		}, delivery.RefusalLiveChanged},
 		{"unconsented finding appears", func(t *testing.T, e *applyEnv) {
 			e.in.Compute.Deps = dt.Deps(nil, []findings.Finding{findings.New(findings.CNP011, findings.Observed{Kind: "ManagedPolicy", Namespace: "shop", Name: "api"})})
+		}, delivery.RefusalUnconsented},
+		{"cannot-evaluate finding without consent inconclusive", func(t *testing.T, e *applyEnv) {
+			e.in.Compute.Deps = dt.Deps(nil, []findings.Finding{findings.New(findings.EVAL004, findings.Observed{Kind: "ManagedPolicy", Namespace: "shop", Name: "api"})})
 		}, delivery.RefusalUnconsented},
 		{"findings differ from the file", func(t *testing.T, e *applyEnv) {
 			e.plan.Findings = append(e.plan.Findings, findings.New(findings.CNP003, findings.Observed{Kind: "ManagedPolicy", Namespace: "shop", Name: "api"}))
@@ -3867,7 +4099,7 @@ var Refusals = []RefusalInfo{
 	{RefusalClusterChanged, "The kube-system uid differs from the plan's cluster uid: this is a different cluster."},
 	{RefusalProdCluster, "The cluster is prod, or not in nomothetes.yaml (which counts as prod). Deliver prod changes with nomo gitops write and a reviewed PR."},
 	{RefusalLiveChanged, "A live policy (or an object to adopt) was created, deleted, re-created or edited after the plan, or the policy is being deleted."},
-	{RefusalUnconsented, "Recomputation found a blocking finding the plan has no consent for."},
+	{RefusalUnconsented, "Recomputation found a blocking finding the plan has no consent for, or one nomo cannot evaluate that the plan's consents do not clear (inconclusive clears only EVAL-001 to EVAL-004)."},
 	{RefusalFindingsChanged, "Recomputed blocking, inconclusive or bypass findings differ from the plan file's. Run nomo plan again."},
 	{RefusalNeedsConfirmation, "There is no terminal to confirm on, and --yes was not given."},
 	{RefusalNotConfirmed, "The name typed at the prompt did not match the workspace cluster name."},
@@ -3924,8 +4156,16 @@ import (
 	"github.com/nomothetes/nomothetes/internal/kinds"
 	"github.com/nomothetes/nomothetes/internal/manifest"
 	"github.com/nomothetes/nomothetes/internal/planfile"
+	"github.com/nomothetes/nomothetes/internal/render"
 	"github.com/nomothetes/nomothetes/internal/workspace"
 )
+
+// Annotations only apply writes. apply drops any copy that objects[].desired
+// carries (from a policy file) before it adds its own, so a consents line in
+// a file is never a consent to apply (design §6: consents come from the
+// plan). gitops write never copies them from the plan into a repository
+// file; it keeps a consents value already in that file (T10).
+var applyOnlyAnnotations = []string{v1alpha1.AnnotationAppliedBy, v1alpha1.AnnotationConsents, v1alpha1.AnnotationPlanHash}
 
 // ReadPlan reads a plan once, from a regular file only. Standard input,
 // /dev/fd, process substitution, symlinks, oversized files and plans
@@ -4005,8 +4245,12 @@ type ApplyObserved struct {
 
 // Apply refuses or applies a plan (design §6, apply). Every refusal is an
 // exitcode 5 error wrapping *RefusalError. It recomputes everything from
-// objects[].desired against the live cluster, asks for confirmation, writes
-// each policy, then waits for Ready.
+// objects[].desired against the live cluster and goes ahead only when
+// findings.Cleared holds (design §16.3 item 4), asks for confirmation,
+// writes each policy with the plan's consents bound to its
+// render.DesiredSpecHash (§16.3 item 3), then waits for Ready. After a
+// write it exits 1 when a policy is Ready=False, else 3 when one did not
+// settle or a consented inconclusive finding remains, else 0.
 //
 // DESIGN DEVIATION: the design says "SSA with a resourceVersion
 // precondition". Apply instead creates a policy the plan did not see (409
@@ -4066,18 +4310,26 @@ func Apply(ctx context.Context, in ApplyInput) (*ApplyResult, error) {
 	}
 	res := &ApplyResult{PlanHash: hash, Findings: comp.Findings,
 		Observed: ApplyObserved{Planner: p.User, Applier: comp.User, Cluster: entry.Name}}
-	var unconsented []string
-	for _, f := range comp.Findings {
-		if f.Severity == findings.Blocking && !f.Consented {
-			unconsented = append(unconsented, string(f.Code))
+	// design §16.3 item 4: the recomputed findings must be cleared, as plan
+	// required: every blocking finding consented, and every inconclusive one
+	// consented, which only inconclusive on an EVAL-* finding can do. The
+	// plan file is untrusted, so this is checked again here.
+	if !findings.Cleared(comp.Findings, findings.FailOnBlocking) {
+		var unconsented []string
+		for _, f := range comp.Findings {
+			if (f.Severity == findings.Blocking || f.Severity == findings.Inconclusive) && !f.Consented {
+				unconsented = append(unconsented, string(f.Code))
+			}
 		}
-	}
-	if len(unconsented) > 0 {
-		return res, refuse(RefusalUnconsented, "recomputation found blocking findings without a consent in the plan: %s", strings.Join(unconsented, ", "))
+		return res, refuse(RefusalUnconsented, "recomputation found findings the plan's consents do not clear: %s", strings.Join(unconsented, ", "))
 	}
 	if added, removed := diffGateFindings(p.Findings, comp.Findings); len(added)+len(removed) > 0 {
 		return res, refuse(RefusalFindingsChanged, "recomputed findings differ from the plan (added: %s; removed: %s); run nomo plan again",
 			listOrNone(added), listOrNone(removed))
+	}
+	consents, err := boundConsents(docs, p.Consents)
+	if err != nil {
+		return res, err
 	}
 
 	if !in.Yes {
@@ -4097,14 +4349,13 @@ func Apply(ctx context.Context, in ApplyInput) (*ApplyResult, error) {
 		}
 	}
 
-	annotations := map[string]string{
-		v1alpha1.AnnotationAppliedBy: comp.User,
-		v1alpha1.AnnotationConsents:  findings.FormatConsents(p.Consents),
-		v1alpha1.AnnotationPlanHash:  hash,
-	}
 	for i, o := range p.Objects {
 		if err := labelAdoptable(ctx, c.Client, o); err != nil {
 			return res, err
+		}
+		annotations := map[string]string{v1alpha1.AnnotationAppliedBy: comp.User, v1alpha1.AnnotationPlanHash: hash}
+		if consents[i] != "" {
+			annotations[v1alpha1.AnnotationConsents] = consents[i]
 		}
 		action, err := writeObject(ctx, c.Client, o, lives[i], annotations)
 		if err != nil {
@@ -4113,7 +4364,9 @@ func Apply(ctx context.Context, in ApplyInput) (*ApplyResult, error) {
 		res.Objects = append(res.Objects, AppliedObject{Kind: o.GVK.Kind, Action: action, Observed: ObjectObserved{Namespace: o.Namespace, Name: o.Name}})
 	}
 
-	res.ExitCode = exitcode.Pass
+	// 0, or 3 when a consented inconclusive finding remains: nomo could not
+	// evaluate that part (findings.ExitCode). Cleared rules out 1 here.
+	res.ExitCode = findings.ExitCode(comp.Findings, findings.FailOnBlocking)
 	for i := range res.Objects {
 		ao := &res.Objects[i]
 		st := WaitReady(ctx, c.Client, ao.Kind, ao.Observed.Namespace, ao.Observed.Name, in.Timeout, in.Interval)
@@ -4157,6 +4410,30 @@ func liveDrift(o planfile.Object, live *unstructured.Unstructured) (string, erro
 		return "its spec or annotations changed after the plan", nil
 	}
 	return "", nil
+}
+
+// boundConsents returns, for each plan object in order, the consents
+// annotation apply writes: the plan's consents bound to render.DesiredSpecHash
+// of that object's spec (design §16.3 item 3), or "" when the plan has none.
+// A spec that cannot be hashed or a consent that cannot be bound refuses the
+// plan before anything is written.
+func boundConsents(docs []manifest.Document, cs []findings.Consent) ([]string, error) {
+	out := make([]string, len(docs))
+	if len(cs) == 0 {
+		return out, nil
+	}
+	for i, d := range docs {
+		h, err := render.DesiredSpecHash(d.Policy.PolicySpec())
+		if err != nil {
+			return nil, refuse(RefusalPlanUnreadable, "%s: %v", d.Path, err)
+		}
+		bound, err := findings.BindConsents(cs, h)
+		if err != nil {
+			return nil, refuse(RefusalPlanUnreadable, "%s: %v", d.Path, err)
+		}
+		out[i] = findings.FormatConsentAnnotation(bound)
+	}
+	return out, nil
 }
 
 // planDocs turns objects[].desired back into documents for recomputation.
@@ -4256,7 +4533,8 @@ func labelAdoptable(ctx context.Context, c client.Client, o planfile.Object) err
 // writeObject creates or updates one policy (see Apply for why not SSA).
 // live is the object liveDrift checked, or nil. A PUT replaces all of
 // metadata, so the update keeps live's finalizers and ownerReferences, which
-// other controllers own and the plan never shows.
+// other controllers own and the plan never shows. The apply-only annotations
+// in objects[].desired are dropped, then annotations are added.
 func writeObject(ctx context.Context, c client.Client, o planfile.Object, live *unstructured.Unstructured, annotations map[string]string) (string, error) {
 	u := &unstructured.Unstructured{}
 	if err := json.Unmarshal(o.Desired, &u.Object); err != nil {
@@ -4265,6 +4543,9 @@ func writeObject(ctx context.Context, c client.Client, o planfile.Object, live *
 	ann := u.GetAnnotations()
 	if ann == nil {
 		ann = map[string]string{}
+	}
+	for _, k := range applyOnlyAnnotations {
+		delete(ann, k)
 	}
 	for k, v := range annotations {
 		ann[k] = v
@@ -4306,7 +4587,9 @@ type ReadyState struct {
 }
 
 // Settled reports whether u's Ready condition is final: True or False, for
-// the current generation, written by the operator.
+// the current generation, written by the operator. A held update
+// (Accepted=Unknown Pending, so Ready=False NotAccepted) is not final:
+// design §16.3 item 2 keeps it waiting for Cilium's verdict.
 func Settled(u *unstructured.Unstructured) (ReadyState, bool) {
 	st := ReadyState{Generation: u.GetGeneration(), Ready: "Unknown", Reason: v1alpha1.ReasonPending}
 	c, ok := ConditionOf(u, v1alpha1.ConditionReady)
@@ -4317,6 +4600,9 @@ func Settled(u *unstructured.Unstructured) (ReadyState, bool) {
 		return st, false
 	}
 	if c.Status != "True" && c.Status != "False" {
+		return st, false
+	}
+	if a, ok := ConditionOf(u, v1alpha1.ConditionAccepted); ok && a.Status == "Unknown" && a.Reason == v1alpha1.ReasonPending {
 		return st, false
 	}
 	st.Ready, st.Reason = c.Status, safeReason(c.Reason)
@@ -4376,10 +4662,13 @@ git add internal/delivery/apply_test.go internal/delivery/refusal.go internal/de
 git commit -F - <<'EOF'
 feat(delivery): add apply with refusals, recomputation and guarded writes
 
-Every exit-5 refusal of design section 6. Writes create a policy the
-plan did not see and PUT one it saw with the planned uid and
-resourceVersion (DESIGN DEVIATION from SSA), then wait for Ready and
-report AppliedUnverified explicitly.
+Every exit-5 refusal of design section 6, and findings.Cleared again on
+recomputation (design 16.3 item 4). Writes create a policy the plan did
+not see and PUT one it saw with the planned uid and resourceVersion
+(DESIGN DEVIATION from SSA), with the plan's consents bound to each
+spec's DesiredSpecHash (16.3 item 3). Then they wait for Ready, treat a
+held update as not settled (16.3 item 2) and report AppliedUnverified
+explicitly.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -4387,9 +4676,9 @@ EOF
 
 ### M0.07-T7: status
 
-`ListStatus` reads one policy or every policy and turns each into a `StatusItem`: generation, the four conditions (status and reason checked against the values the operator writes), whether status is trusted, resource and candidate contentHash, children, `candidateSince`, and under `observed` the names, Ready message, `appliedBy`, `lastFailure`, drift paths and any `accepted` text. A policy with an `accepted` annotation also yields `BYPASS-001`, which the table (T15) shows as `GATE BYPASSED BY ANNOTATION: <text> (<object>)` (design §6; the one M0 form from M0.05). `MarkDivergence` flags the same policy with different contentHashes across contexts. `WaitStatus` polls until every selected policy has settled.
+`ListStatus` reads one policy or every policy and turns each into a `StatusItem`: generation, the four conditions (status and reason checked against the values the operator writes), whether status is trusted, resource and candidate contentHash, children, `candidateSince`, the consents the operator honours for the current spec (`status.appliedBy.consents`, which holds only the entries of the `consents` annotation bound to this generation's `render.DesiredSpecHash`; design §16.3 items 3 and 4, so `inconclusive` shows here), and under `observed` the names, Ready message, `appliedBy`, `lastFailure`, drift paths and any `accepted` text. A consent value that is not one of `findings.PlanConsents` prints `Invalid`. A policy with an `accepted` annotation also yields `BYPASS-001`, which the table (T15) shows as `GATE BYPASSED BY ANNOTATION: <text> (<object>)` (design §6; the one M0 form from M0.05). `MarkDivergence` flags the same policy with different contentHashes across contexts. `WaitStatus` polls until every selected policy has settled.
 
-DESIGN DEVIATION 14: a Ready condition counts only when the status is trusted, and a named policy that is absent never settles (`status --wait` then exits 3 at the timeout).
+DESIGN DEVIATION 14: a Ready condition counts only when the status is trusted, and a named policy that is absent never settles (`status --wait` then exits 3 at the timeout). A held update (`Accepted=Unknown Pending`, `Ready=False NotAccepted`) does not settle either, because design §16.3 item 2 keeps it waiting for Cilium's verdict; `--wait` exits 3 for it at the timeout, not 1.
 
 **Files:**
 - Create: `internal/delivery/status.go`
@@ -4404,6 +4693,7 @@ package delivery_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -4445,6 +4735,10 @@ func readyMP(ns, name string, spec map[string]any) *unstructured.Unstructured {
 func TestListStatus(t *testing.T) {
 	a := readyMP("shop", "api", map[string]any{"resource": dt.CNP("api", dt.AllowWeb())})
 	a.SetAnnotations(map[string]string{v1alpha1.AnnotationAccepted: "incident 7"})
+	// The consents the operator honours for the current spec (M0.03).
+	if err := unstructured.SetNestedStringSlice(a.Object, []string{"inconclusive", "narrowing", "rm -rf"}, "status", "appliedBy", "consents"); err != nil {
+		t.Fatal(err)
+	}
 	b := dt.WithStatus(dt.MP("pay", "db", "db-uid", 2, map[string]any{"candidate": dt.CNP("db", dt.AllowWeb())}), true,
 		dt.Condition{Type: "Ready", Status: "Maybe", Reason: "Injected; run rm -rf"})
 	c := dt.NewCluster(t, dt.Options{Objects: []client.Object{a, b}})
@@ -4470,6 +4764,9 @@ func TestListStatus(t *testing.T) {
 	}
 	if db.Ready.Status != "Invalid" || db.Ready.Reason != "Invalid" || db.Settled() || db.ResourceHash != "" || db.CandidateHash == "" {
 		t.Fatalf("unknown status and reason values must print Invalid: %+v", db)
+	}
+	if !slices.Equal(api.Consents, []string{"inconclusive", "narrowing", "Invalid"}) || db.Consents == nil || len(db.Consents) != 0 {
+		t.Fatalf("consents: api %v, db %v; a value outside PlanConsents prints Invalid", api.Consents, db.Consents)
 	}
 
 	items, _, _ = delivery.ListStatus(context.Background(), c, delivery.StatusQuery{Namespace: "shop", Name: "missing"})
@@ -4497,9 +4794,13 @@ func TestWaitExitAndWaitStatus(t *testing.T) {
 	failed.Ready.Status = "False"
 	pending := settled
 	pending.Ready.Current = false
+	// Design §16.3 item 2: a held update waits for Cilium; it has not failed.
+	held := failed
+	held.Accepted = delivery.Cond{Status: "Unknown", Reason: v1alpha1.ReasonPending, Current: true}
 	if delivery.WaitExit([]delivery.StatusItem{settled}) != exitcode.Pass ||
 		delivery.WaitExit([]delivery.StatusItem{settled, pending}) != exitcode.Inconclusive ||
-		delivery.WaitExit([]delivery.StatusItem{pending, failed}) != exitcode.Blocking {
+		delivery.WaitExit([]delivery.StatusItem{pending, failed}) != exitcode.Blocking ||
+		delivery.WaitExit([]delivery.StatusItem{settled, held}) != exitcode.Inconclusive || held.Settled() {
 		t.Fatal("WaitExit is wrong")
 	}
 
@@ -4534,6 +4835,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -4605,35 +4907,42 @@ type StatusObserved struct {
 
 // StatusItem is one policy in one context.
 type StatusItem struct {
-	Context            string         `json:"context"`
-	Kind               string         `json:"kind"`
-	Present            bool           `json:"present"`
-	Generation         int64          `json:"generation"`
-	ObservedGeneration int64          `json:"observedGeneration"`
-	Ready              Cond           `json:"ready"`
-	Applied            Cond           `json:"applied"`
-	Accepted           Cond           `json:"accepted"`
-	Drifted            Cond           `json:"drifted"`
-	Trusted            bool           `json:"trusted"`
-	ResourceHash       string         `json:"resourceHash,omitempty"`
-	CandidateHash      string         `json:"candidateHash,omitempty"`
-	CandidateSince     string         `json:"candidateSince,omitempty"`
-	Divergent          bool           `json:"divergent"`
-	GitOpsOwner        string         `json:"gitopsOwner,omitempty"`
-	Children           []ChildItem    `json:"children"`
-	Observed           StatusObserved `json:"observed"`
+	Context            string `json:"context"`
+	Kind               string `json:"kind"`
+	Present            bool   `json:"present"`
+	Generation         int64  `json:"generation"`
+	ObservedGeneration int64  `json:"observedGeneration"`
+	Ready              Cond   `json:"ready"`
+	Applied            Cond   `json:"applied"`
+	Accepted           Cond   `json:"accepted"`
+	Drifted            Cond   `json:"drifted"`
+	Trusted            bool   `json:"trusted"`
+	ResourceHash       string `json:"resourceHash,omitempty"`
+	CandidateHash      string `json:"candidateHash,omitempty"`
+	CandidateSince     string `json:"candidateSince,omitempty"`
+	// Consents are status.appliedBy.consents: the consents the operator
+	// honours for this generation's spec, only those bound to its
+	// render.DesiredSpecHash (M0.03; design §16.3 items 3 and 4). A value
+	// that is not a plan consent prints "Invalid".
+	Consents    []string       `json:"consents"`
+	Divergent   bool           `json:"divergent"`
+	GitOpsOwner string         `json:"gitopsOwner,omitempty"`
+	Children    []ChildItem    `json:"children"`
+	Observed    StatusObserved `json:"observed"`
 }
 
 // Settled reports whether the item's Ready is final (see Settled for objects).
+// A held update (Accepted=Unknown Pending) is not: design §16.3 item 2.
 func (s StatusItem) Settled() bool {
-	return s.Present && s.Trusted && s.Ready.Current && (s.Ready.Status == "True" || s.Ready.Status == "False")
+	held := s.Accepted.Status == "Unknown" && s.Accepted.Reason == v1alpha1.ReasonPending
+	return s.Present && s.Trusted && s.Ready.Current && (s.Ready.Status == "True" || s.Ready.Status == "False") && !held
 }
 
 // ListStatus reads the policies q selects from one cluster.
 func ListStatus(ctx context.Context, c *Cluster, q StatusQuery) ([]StatusItem, []findings.Finding, error) {
 	var objs []*unstructured.Unstructured
 	missing := func(kind string) StatusItem {
-		return StatusItem{Context: c.Context, Kind: kind, Children: []ChildItem{}, Observed: StatusObserved{Namespace: q.Namespace, Name: q.Name}}
+		return StatusItem{Context: c.Context, Kind: kind, Consents: []string{}, Children: []ChildItem{}, Observed: StatusObserved{Namespace: q.Namespace, Name: q.Name}}
 	}
 	if q.Name != "" {
 		kind := v1alpha1.KindManagedPolicy
@@ -4689,7 +4998,7 @@ func ListStatus(ctx context.Context, c *Cluster, q StatusQuery) ([]StatusItem, [
 func StatusOf(contextName string, u *unstructured.Unstructured) StatusItem {
 	it := StatusItem{
 		Context: contextName, Kind: u.GetKind(), Present: true,
-		Generation: u.GetGeneration(), Children: []ChildItem{},
+		Generation: u.GetGeneration(), Consents: []string{}, Children: []ChildItem{},
 		Observed: StatusObserved{Namespace: u.GetNamespace(), Name: u.GetName()},
 	}
 	it.ObservedGeneration, _, _ = unstructured.NestedInt64(u.Object, "status", "observedGeneration")
@@ -4710,6 +5019,13 @@ func StatusOf(contextName string, u *unstructured.Unstructured) StatusItem {
 		it.ResourceHash, it.CandidateHash, _ = EmbeddedHashes(spec)
 	}
 	it.CandidateSince, _, _ = unstructured.NestedString(u.Object, "status", "candidateSince")
+	consents, _, _ := unstructured.NestedStringSlice(u.Object, "status", "appliedBy", "consents")
+	for _, c := range consents {
+		if !slices.Contains(findings.PlanConsents, findings.Consent(c)) {
+			c = "Invalid"
+		}
+		it.Consents = append(it.Consents, c)
+	}
 	it.Observed.AppliedBy, _, _ = unstructured.NestedString(u.Object, "status", "appliedBy", "user")
 	it.Observed.LastFailureReason, _, _ = unstructured.NestedString(u.Object, "status", "lastFailure", "reason")
 	it.Observed.LastFailureMessage, _, _ = unstructured.NestedString(u.Object, "status", "lastFailure", "message")
@@ -4828,6 +5144,10 @@ git add internal/delivery/status_test.go internal/delivery/status.go
 git commit -F - <<'EOF'
 feat(delivery): add status, divergence and the wait loop
 
+status shows the consents the operator honours for the current spec,
+and a held update (Accepted=Unknown Pending) does not settle (design
+16.3 items 2 to 4).
+
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
 ```
@@ -4838,7 +5158,7 @@ EOF
 
 | Check | Fails or warns when |
 |---|---|
-| `api` | the API server is unreachable, or older than 1.30 (VAP v1) |
+| `api` | the API server is unreachable, or older than the Kubernetes floor, 1.33 (design §16.3 item 1): `version.KubernetesSupported` on the server's `GitVersion`, so provider builds such as k3s `v1.33.13+k3s2` (the DGX Spark) pass and a `Minor` of `"33+"` does not matter |
 | `crds` | the two Nomothetes CRDs are not served |
 | `cilium-crds` | CNP, CCNP or CiliumEndpoint is not served |
 | `operator` | the leader Lease is missing, unheld or not renewed in 2 minutes |
@@ -4855,6 +5175,8 @@ EOF
 | `gitops-argocd` | an Argo CD Application applies a `nomothetes` path (warn: without AppProject sync impersonation the applier is usually cluster-admin, so the authorizer VAP is inert for it; DESIGN DEVIATION 16) |
 
 A failed check exits 1; a warning exits 1 only under `--fail-on warning`.
+
+The `api` check's fix text names `version.KubernetesFloor` (M0.01-T29), so it changes with the floor and never with this file.
 
 Design §3 says: "With a cluster-admin applier the authorizer is inert, and doctor says so." Flux's kustomize-controller and Argo CD's application controller run with cluster-wide write rights in their default installs. So both GitOps warnings name that consequence in fixed text before the applier names. The authorizer VAP asks whether the requester may create, update or delete each child kind; a cluster-admin applier may do all of it, so every check passes.
 
@@ -4880,6 +5202,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8sversion "k8s.io/apimachinery/pkg/version"
+	fakediscovery "k8s.io/client-go/discovery/fake"
 	"k8s.io/utils/ptr"
 
 	"github.com/nomothetes/nomothetes/api/v1alpha1"
@@ -4887,6 +5211,7 @@ import (
 	dt "github.com/nomothetes/nomothetes/internal/delivery/deliverytest"
 	"github.com/nomothetes/nomothetes/internal/exitcode"
 	"github.com/nomothetes/nomothetes/internal/findings"
+	"github.com/nomothetes/nomothetes/internal/version"
 )
 
 func servedResources(withGitOps bool) []*metav1.APIResourceList {
@@ -4959,7 +5284,7 @@ func TestDoctorFindsProblems(t *testing.T) {
 		"spec":     map[string]any{"source": map[string]any{"path": "nomothetes/prod-eu/shop"}},
 	}}
 	c := dt.NewCluster(t, dt.Options{
-		ServerVersion: "1.29",
+		ServerVersion: "1.32", // one minor below the floor
 		APIResources:  servedResources(true),
 		Kube:          []runtime.Object{dt.InfoConfigMap("1.17.9", false, now)},
 		Dynamic:       []runtime.Object{kustomization, application},
@@ -4998,6 +5323,34 @@ func TestDoctorFindsProblems(t *testing.T) {
 	for _, ch := range r.Checks {
 		if ch.Status == delivery.CheckFail && ch.Fix == "" {
 			t.Errorf("failed check %s has no fix", ch.Name)
+		}
+	}
+}
+
+// Design §16.3 item 1: the floor is Kubernetes 1.33. doctor reads the
+// server's GitVersion, because providers add "+" to Minor, so the DGX
+// Spark's k3s build passes and 1.32 fails with a fix that names the floor.
+func TestDoctorKubernetesFloor(t *testing.T) {
+	for gitVersion, want := range map[string]delivery.CheckStatus{
+		"v1.33.13+k3s2":       delivery.CheckPass, // the DGX Spark
+		"v1.33.5-eks-3025e55": delivery.CheckPass,
+		"v1.37.0":             delivery.CheckPass,
+		"v1.32.11":            delivery.CheckFail,
+		"not-a-version":       delivery.CheckFail,
+	} {
+		c := dt.NewCluster(t, dt.Options{APIResources: servedResources(false), Kube: []runtime.Object{dt.InfoConfigMap("1.20.5", true, now), leaderLease()}})
+		c.Clientset.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &k8sversion.Info{Major: "1", Minor: "33+", GitVersion: gitVersion}
+		var api delivery.DoctorCheck
+		for _, ch := range delivery.Doctor(context.Background(), c, "v0.1.3", now).Checks {
+			if ch.Name == "api" {
+				api = ch
+			}
+		}
+		if api.Status != want || api.Observed.Detail != gitVersion {
+			t.Errorf("%s: api = %s (%q), want %s", gitVersion, api.Status, api.Observed.Detail, want)
+		}
+		if want == delivery.CheckFail && !strings.Contains(api.Fix, "Kubernetes "+version.KubernetesFloor+" or later") {
+			t.Errorf("%s: the fix must name the floor: %q", gitVersion, api.Fix)
 		}
 	}
 }
@@ -5042,6 +5395,7 @@ import (
 	"github.com/nomothetes/nomothetes/internal/exitcode"
 	"github.com/nomothetes/nomothetes/internal/findings"
 	"github.com/nomothetes/nomothetes/internal/nomoinfo"
+	"github.com/nomothetes/nomothetes/internal/version"
 )
 
 // CheckStatus is the outcome of one doctor check.
@@ -5103,12 +5457,20 @@ func Doctor(ctx context.Context, c *Cluster, cliVersion string, now time.Time) D
 		r.Checks = append(r.Checks, DoctorCheck{Name: name, Status: st, Fix: fix, Observed: DetailObserved{Detail: detail}})
 	}
 
-	if v, err := c.Clientset.Discovery().ServerVersionWithContext(ctx); err != nil {
+	v, err := c.Clientset.Discovery().ServerVersionWithContext(ctx)
+	if err != nil {
 		add("api", CheckFail, err.Error(), "check the kubeconfig context and network access to the API server")
 		return r
-	} else if minor := leadingInt(v.Minor); v.Major != "1" || minor < 30 {
-		add("api", CheckFail, v.GitVersion, "Nomothetes needs Kubernetes 1.30 or later (ValidatingAdmissionPolicy v1)")
-	} else {
+	}
+	// The floor (design §16.3 item 1) is read from GitVersion: providers
+	// add "+" to Minor ("33+"), and k3s reports v1.33.13+k3s2.
+	floor := "Nomothetes needs Kubernetes " + version.KubernetesFloor + " or later"
+	switch ok, verr := version.KubernetesSupported(v.GitVersion); {
+	case verr != nil:
+		add("api", CheckFail, v.GitVersion, floor+"; this server's version does not read as vMAJOR.MINOR.PATCH")
+	case !ok:
+		add("api", CheckFail, v.GitVersion, floor)
+	default:
 		add("api", CheckPass, v.GitVersion, "")
 	}
 
@@ -5307,17 +5669,6 @@ func report(name string, found bool, names []string, err error, add func(string,
 	}
 }
 
-func leadingInt(s string) int {
-	n := 0
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			break
-		}
-		n = n*10 + int(r-'0')
-	}
-	return n
-}
-
 func orUnset(s string) string {
 	if s == "" {
 		return "unset"
@@ -5342,7 +5693,8 @@ git add internal/delivery/doctor_test.go internal/delivery/doctor.go
 git commit -F - <<'EOF'
 feat(delivery): add the M0 doctor checks
 
-The Flux and Argo CD warnings say that an applier without a tenant
+The api check fails below the Kubernetes floor, 1.33 (design 16.3
+item 1), read from the server's GitVersion. The Flux and Argo CD warnings say that an applier without a tenant
 identity is usually cluster-admin, so the authorizer VAP is inert for
 it (design section 3).
 
@@ -5967,8 +6319,8 @@ EOF
 `GitOpsWrite` (design §6) recomputes lint and classification from `objects[].desired`, ignoring the plan's findings and consents. For each target cluster it classifies the desired policy against the file already at its layout path (none means FirstPolicy), writes the file, then regenerates PR.md. It never runs git.
 
 - Annotations that `apply` writes (`applied-by`, `consents`, `plan-hash`) are never copied from the plan into a repository file; under GitOps the authorizer VAP would compare `applied-by` with the tenant ServiceAccount.
-- One exception, option (b) of index open question 3 (open question 10 here): a `consents` value already in the repository file is kept when the file is rewritten. M0.05's `verify` clears CLS-002 and CLS-003 only through that annotation in the file, so dropping it would force a hand edit after every write. The plan's consents are still never copied: anyone can rewrite the plan file. The file's own consents (minus `unshadowed`, as M0.05 reads them) mark its CLS-002 and CLS-003 findings consented, so the result shows what `verify` will see.
-- PR.md has a "Consents the verify job reads" table: per file, the exact annotation line `verify` needs for its CLS-002 and CLS-003 findings, the value in the file, and whether it covers them. A kept value that this change does not need is flagged too: it would also clear the next such change in that file, without showing in that change's diff.
+- One exception, design §16.3 item 3 (open question 10): a `consents` value already in the repository file is kept verbatim when the file is rewritten, and gitops write never writes or changes one. M0.05's `verify` clears CLS-002 and CLS-003 only through that annotation in the file, so dropping it would force a hand edit after every write. The plan's consents are still never copied: anyone can rewrite the plan file. Each entry is `<consent>@sha256:<hash>`, bound to `render.DesiredSpecHash` of the spec it approves. The file's entries bound to the hash of the spec gitops write writes there mark its CLS-002 and CLS-003 findings consented, through M0.05's `lint.HonouredConsents` (which ignores `unshadowed`), so the result shows exactly what `verify` will see. An entry bound to another hash, kept from an earlier change, clears nothing.
+- PR.md has a "Consents the verify job reads" table: per file, the exact line `verify` needs for its CLS-002 and CLS-003 findings, `policy.nomothetes.io/consents: <findings.FormatConsentAnnotation(findings.BindConsents(needed, hash))>` with the hash of the spec written to that file, what the file holds, and whether it covers them. Entries bound to an earlier spec are flagged, because they clear nothing. Only a human adds the line, copying it from PR.md; Claude never writes it, and M0.08's hook asks when it tries. The hash covers `spec.resource` and `spec.candidate` together, as design §16.3 item 3 says (deviation 18 and M0.01 Appendix B item 18, both resolved 2026-12-03), so a candidate change needs a new line too.
 - DESIGN DEVIATION 7: only blocking findings with no consent refuse the write (exit 1, nothing written).
 - DESIGN DEVIATION 8: a cluster other than the plan's, without a file yet, starts at the candidate stage, and promotion records are not copied to it.
 - PR.md holds the files table (cluster, path, policy, stage, labels, short hashes, live status), the recomputed findings and what clears each, an evidence note (measured evidence arrives in M2), and, for adoption, the exact `kubectl label` command the object owner runs (design §3). The command's `--context` comes from `nomothetes.yaml`, which Claude can edit, so it is shell-quoted. A `BYPASS-001` gives a bold "GATE BYPASSED BY ANNOTATION" banner, the bold variant of the one M0 form that M0.05 allows; the text itself goes in an indented block below it, not on the banner line. Names go in code spans with backticks, pipes and angle brackets replaced; free text goes in indented code blocks, so nothing from a policy can become Markdown, HTML or a link.
@@ -6005,6 +6357,7 @@ import (
 	"github.com/nomothetes/nomothetes/internal/findings"
 	"github.com/nomothetes/nomothetes/internal/manifest"
 	"github.com/nomothetes/nomothetes/internal/planfile"
+	"github.com/nomothetes/nomothetes/internal/render"
 	"github.com/nomothetes/nomothetes/internal/workspace"
 )
 
@@ -6150,9 +6503,10 @@ func denyAndNarrowing() delivery.Deps {
 	return d
 }
 
-// Index open question 3, option (b): a consents value already in the
-// repository file survives the rewrite, the plan's consents never get in,
-// and PR.md shows the exact line verify needs for CLS-002 and CLS-003.
+// Design §16.3 item 3: a consents value already in the repository file
+// survives the rewrite verbatim, the plan's consents never get in, only
+// entries bound to the hash of the spec written clear CLS-002 and CLS-003,
+// and PR.md shows the exact bound line verify needs.
 func TestGitOpsWriteKeepsTheFilesConsents(t *testing.T) {
 	write := func(in delivery.GitOpsInput, content string) string {
 		t.Helper()
@@ -6162,59 +6516,96 @@ func TestGitOpsWriteKeepsTheFilesConsents(t *testing.T) {
 		}
 		return path
 	}
-	withConsents := strings.Replace(resourceMP, "  namespace: shop\n", "  namespace: shop\n  annotations: {policy.nomothetes.io/consents: narrowing}\n", 1)
+	// h is render.DesiredSpecHash of the spec gitops write writes for dev-us;
+	// old stands for the hash of an earlier spec.
+	h, err := render.DesiredSpecHash(&v1alpha1.ManagedPolicySpec{Resource: raw(t, dt.CNP("api", dt.AllowWeb()))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := "sha256:" + strings.Repeat("0", 64)
+	withConsents := func(value string) string {
+		return strings.Replace(resourceMP, "  namespace: shop\n", "  namespace: shop\n  annotations:\n    policy.nomothetes.io/consents: "+value+"\n", 1)
+	}
+	run := func(in delivery.GitOpsInput) (*delivery.GitOpsResult, map[findings.Code]bool, string) {
+		t.Helper()
+		res, err := delivery.GitOpsWrite(context.Background(), in)
+		if err != nil || !res.Written {
+			t.Fatalf("result = %+v, %v", res, err)
+		}
+		consented := map[findings.Code]bool{}
+		for _, f := range res.Findings {
+			consented[f.Code] = f.Consented
+		}
+		md, err := os.ReadFile(res.PRFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, consented, string(md)
+	}
+	line := "`policy.nomothetes.io/consents: deny-l7@" + h + ",narrowing@" + h + "`"
+	row := "| `dev-us` | `" + apiLayoutPath + "` | " + line + " | "
+	// The plan carries a matching bound value; it must still never be copied.
+	planValue := map[string]any{v1alpha1.AnnotationConsents: "deny-l7@" + h + ",narrowing@" + h}
 
-	// The file has narrowing; this change needs deny-l7 too.
-	in := gitopsInput(t, gitopsPlan(t, map[string]any{v1alpha1.AnnotationConsents: "deny-l7,narrowing"}))
+	// The file has narrowing for this spec; this change needs deny-l7 too.
+	in := gitopsInput(t, gitopsPlan(t, planValue))
 	in.Deps = denyAndNarrowing()
-	path := write(in, withConsents)
-	res, err := delivery.GitOpsWrite(context.Background(), in)
-	if err != nil || !res.Written {
-		t.Fatalf("result = %+v, %v", res, err)
-	}
-	if got := readPolicy(t, path).GetAnnotations()[v1alpha1.AnnotationConsents]; got != "narrowing" {
-		t.Fatalf("consents = %q: keep the file's value, never copy the plan's", got)
-	}
-	consented := map[findings.Code]bool{}
-	for _, f := range res.Findings {
-		consented[f.Code] = f.Consented
+	path := write(in, withConsents("narrowing@"+h))
+	_, consented, md := run(in)
+	if got := readPolicy(t, path).GetAnnotations()[v1alpha1.AnnotationConsents]; got != "narrowing@"+h {
+		t.Fatalf("consents = %q: keep the file's value verbatim, never copy the plan's", got)
 	}
 	if !consented[findings.CLS002] || consented[findings.CLS003] {
-		t.Fatalf("the file's annotation clears CLS-002, not CLS-003: %+v", res.Findings)
+		t.Fatalf("the file's entry clears CLS-002, not CLS-003: %v", consented)
 	}
-	md, _ := os.ReadFile(res.PRFile)
 	for _, want := range []string{
 		"## Consents the verify job reads",
-		"| `dev-us` | `" + apiLayoutPath + "` | `policy.nomothetes.io/consents: deny-l7,narrowing` | `narrowing` | missing: a human adds this line to the file in this pull request |",
+		row + "`narrowing` for this spec | missing: a human adds this line to the file in this pull request, in place of any consents line there |",
 	} {
-		if !strings.Contains(string(md), want) {
+		if !strings.Contains(md, want) {
 			t.Errorf("PR.md lacks %q:\n%s", want, md)
 		}
 	}
 
+	// The human adds the exact line PR.md printed: verify's view clears both.
+	in = gitopsInput(t, gitopsPlan(t, nil))
+	in.Deps = denyAndNarrowing()
+	write(in, withConsents("deny-l7@"+h+",narrowing@"+h))
+	_, consented, md = run(in)
+	if !consented[findings.CLS002] || !consented[findings.CLS003] || !strings.Contains(md, row+"`deny-l7` for this spec, `narrowing` for this spec | present |") {
+		t.Fatalf("the printed line must clear both: %v\n%s", consented, md)
+	}
+
+	// Entries kept from an earlier change are bound to another hash: they
+	// clear nothing, and PR.md says to remove them.
+	in = gitopsInput(t, gitopsPlan(t, nil))
+	in.Deps = denyAndNarrowing()
+	write(in, withConsents("deny-l7@"+old+",narrowing@"+old))
+	_, consented, md = run(in)
+	if consented[findings.CLS002] || consented[findings.CLS003] {
+		t.Fatalf("entries for an earlier spec must clear nothing: %v", consented)
+	}
+	if !strings.Contains(md, row+"`deny-l7` for an earlier spec, `narrowing` for an earlier spec | missing: a human adds this line to the file in this pull request, in place of any consents line there; bound to an earlier spec, so it clears nothing: remove it |") {
+		t.Errorf("PR.md must flag the stale entries:\n%s", md)
+	}
+
 	// No value in the file: none is written, whatever the plan holds.
-	in = gitopsInput(t, gitopsPlan(t, map[string]any{v1alpha1.AnnotationConsents: "deny-l7,narrowing"}))
+	in = gitopsInput(t, gitopsPlan(t, planValue))
 	in.Deps = denyAndNarrowing()
 	path = write(in, resourceMP)
-	if res, err = delivery.GitOpsWrite(context.Background(), in); err != nil || !res.Written {
-		t.Fatalf("result = %+v, %v", res, err)
-	}
+	_, _, md = run(in)
 	if v, ok := readPolicy(t, path).GetAnnotations()[v1alpha1.AnnotationConsents]; ok {
 		t.Fatalf("consents = %q: the plan's value must never be copied", v)
 	}
-	md, _ = os.ReadFile(res.PRFile)
-	if !strings.Contains(string(md), "| `policy.nomothetes.io/consents: deny-l7,narrowing` | none | missing:") {
+	if !strings.Contains(md, row+"none | missing:") {
 		t.Errorf("PR.md must ask for the whole line:\n%s", md)
 	}
 
-	// A kept value that this change does not need is flagged.
+	// A kept value that this change does not need is listed with its state.
 	in = gitopsInput(t, gitopsPlan(t, nil))
-	write(in, withConsents)
-	if res, err = delivery.GitOpsWrite(context.Background(), in); err != nil || !res.Written {
-		t.Fatalf("result = %+v, %v", res, err)
-	}
-	md, _ = os.ReadFile(res.PRFile)
-	if !strings.Contains(string(md), "| - | `narrowing` | not needed by this change: remove it unless a reviewer wants it") {
+	write(in, withConsents("narrowing@"+old))
+	_, _, md = run(in)
+	if !strings.Contains(md, "| - | `narrowing` for an earlier spec | bound to an earlier spec, so it clears nothing: remove it |") {
 		t.Errorf("PR.md must flag the kept value this change does not need:\n%s", md)
 	}
 }
@@ -6317,6 +6708,7 @@ import (
 	"github.com/nomothetes/nomothetes/internal/lint"
 	"github.com/nomothetes/nomothetes/internal/manifest"
 	"github.com/nomothetes/nomothetes/internal/planfile"
+	"github.com/nomothetes/nomothetes/internal/render"
 	"github.com/nomothetes/nomothetes/internal/sanitize"
 	"github.com/nomothetes/nomothetes/internal/workspace"
 )
@@ -6366,10 +6758,9 @@ type GitOpsResult struct {
 	ExitCode int
 }
 
-// Annotations gitops write never copies from the plan into a repository
-// file: apply writes them. A consents value already in the file is kept
-// (see gitopsObject).
-var applyOnlyAnnotations = []string{v1alpha1.AnnotationAppliedBy, v1alpha1.AnnotationConsents, v1alpha1.AnnotationPlanHash}
+// gitops write never copies applyOnlyAnnotations (apply.go) from the plan
+// into a repository file. A consents value already in the file is kept (see
+// gitopsObject).
 
 type gitopsDoc struct {
 	cluster workspace.Cluster
@@ -6378,8 +6769,11 @@ type gitopsDoc struct {
 	doc     manifest.Document
 	labels  []string
 	file    GitOpsFile
-	// kept is the consents annotation already in the file, kept on rewrite.
+	// kept is the consents annotation already in the file, kept verbatim.
 	kept string
+	// hash is render.DesiredSpecHash of the spec written to the file: the
+	// hash a consents entry must name to count for this change.
+	hash string
 	// needed are the consents of the file's CLS-002 and CLS-003 findings.
 	needed []findings.Consent
 }
@@ -6394,8 +6788,12 @@ type gitopsDoc struct {
 // LAYOUT-001) refuses the write (exit 1). Consentable findings (CLS-*,
 // ADOPT-001) are written to PR.md: in GitOps the gate is the required
 // verify job and review, not plan consents. A consents annotation already
-// in a repository file is kept and clears that file's CLS-002 and CLS-003,
-// as in verify; the plan's consents are never copied.
+// in a repository file is kept verbatim (design §16.3 item 3). Its entries
+// bound to render.DesiredSpecHash of the spec written to that file clear
+// the file's CLS-002 and CLS-003, as in verify (lint.HonouredConsents);
+// entries bound to an earlier spec clear nothing. gitops write never writes
+// or changes the annotation and never copies the plan's consents; PR.md
+// prints the exact bound line a human adds.
 //
 // For a cluster other than the plan's, a policy whose file does not exist
 // yet starts at its own stage: the candidate is spec.candidate, or else
@@ -6528,9 +6926,9 @@ func gitopsObject(cl workspace.Cluster, ownCluster bool, o planfile.Object, in G
 		delete(s, "resource")
 	}
 	if kept != "" {
-		// Index open question 3, option (b): verify clears CLS-002 and
-		// CLS-003 only through this annotation in the file, so a value a
-		// human added survives the rewrite. The plan's value never does.
+		// Design §16.3 item 3: verify clears CLS-002 and CLS-003 only
+		// through this annotation in the file, so a value a human added
+		// survives the rewrite verbatim. The plan's value never does.
 		if ann == nil {
 			ann = map[string]string{}
 		}
@@ -6546,11 +6944,15 @@ func gitopsObject(cl workspace.Cluster, ownCluster bool, o planfile.Object, in G
 		return nil, nil, exitcode.Usagef("plan: %s does not decode as a policy", o.Name)
 	}
 	newSpec := ds[0].Policy.PolicySpec()
+	hash, err := render.DesiredSpecHash(newSpec)
+	if err != nil {
+		return nil, nil, exitcode.Usagef("plan: %s: %v", o.Name, err)
+	}
 	r, err := in.Deps.Classify(classify.Input{Old: old, New: newSpec})
 	if err != nil {
 		return nil, nil, fmt.Errorf("classify %s: %w", o.Name, err)
 	}
-	d := &gitopsDoc{cluster: cl, rel: rel, obj: obj, doc: ds[0], kept: kept}
+	d := &gitopsDoc{cluster: cl, rel: rel, obj: obj, doc: ds[0], kept: kept, hash: hash}
 	var cls []findings.Finding
 	for _, l := range r.Labels {
 		d.labels = append(d.labels, string(l))
@@ -6563,7 +6965,9 @@ func gitopsObject(cl workspace.Cluster, ownCluster bool, o planfile.Object, in G
 			}
 		}
 	}
-	fs = append(fs, findings.ApplyConsents(cls, fileConsents(kept))...)
+	// As verify does (M0.05): only entries bound to this spec's hash count,
+	// and never unshadowed.
+	fs = append(fs, findings.ApplyConsents(cls, lint.HonouredConsents(ds[0].Policy))...)
 	for k, code := range map[string]findings.Code{v1alpha1.AnnotationAccepted: findings.BYPASS001, v1alpha1.AnnotationAdopt: findings.ADOPT001} {
 		if v, ok := ann[k]; ok {
 			f := findings.New(code, obs)
@@ -6638,9 +7042,9 @@ func prMarkdown(p *planfile.Plan, files []GitOpsFile, fs []findings.Finding, doc
 			clear := "-"
 			switch {
 			case f.Consented:
-				clear = "the file's `" + v1alpha1.AnnotationConsents + "` annotation (`" + string(f.Consent) + "`)"
+				clear = "the file's `" + v1alpha1.AnnotationConsents + "` entry `" + string(f.Consent) + "`, bound to this spec"
 			case f.Code == findings.CLS002 || f.Code == findings.CLS003:
-				clear = "verify: the file's `" + v1alpha1.AnnotationConsents + "` annotation must include `" + string(f.Consent) + "` (see Consents)"
+				clear = "verify: the file's `" + v1alpha1.AnnotationConsents + "` annotation needs `" + string(f.Consent) + "` bound to this spec (see Consents)"
 			case f.Consent != "":
 				clear = "verify: evidence, or an accepted annotation with a bypassApprovers review (`" + string(f.Consent) + "`)"
 			}
@@ -6676,56 +7080,76 @@ func prMarkdown(p *planfile.Plan, files []GitOpsFile, fs []findings.Finding, doc
 	return b.String()
 }
 
-// fileConsents reads a repository file's consents annotation the way
-// verify does (M0.05): an unparseable value is none, and unshadowed never
-// counts, because an annotation cannot stand in for measured evidence.
-func fileConsents(v string) []findings.Consent {
-	cs, err := findings.ParseConsents(v)
-	if err != nil {
-		return nil
-	}
-	return slices.DeleteFunc(cs, func(c findings.Consent) bool { return c == findings.ConsentUnshadowed })
-}
-
 // Status texts of the consents table in PR.md.
 const (
 	consentPresent  = "present"
-	consentMissing  = "missing: a human adds this line to the file in this pull request"
-	consentUnneeded = "not needed by this change: remove it unless a reviewer wants it, because it also clears the next such change in this file"
+	consentMissing  = "missing: a human adds this line to the file in this pull request, in place of any consents line there"
+	consentUnneeded = "not needed by this change; bound to this spec, so it clears no later change"
+	consentStale    = "bound to an earlier spec, so it clears nothing: remove it"
+	consentInvalid  = "does not parse, so verify honours none of it (lint reports SPEC-002)"
 )
 
 // consentsMarkdown lists, per file, the exact consents annotation line
-// verify needs for the file's CLS-002 and CLS-003 findings, the value the
-// file has, and whether it covers them. A kept value that the change does
-// not need is listed too. It returns "" when no file needs or has one.
+// verify needs for the file's CLS-002 and CLS-003 findings, bound to the
+// hash of the spec written to that file (design §16.3 item 3), what the
+// file holds, and whether it covers them. A file that holds a value but
+// needs none is listed too. It returns "" when no file needs or has one.
 func consentsMarkdown(docs []*gitopsDoc) string {
 	var rows []string
 	for _, d := range docs {
 		if len(d.needed) == 0 && d.kept == "" {
 			continue
 		}
+		line := "-"
+		var status []string
+		if len(d.needed) > 0 {
+			if bound, err := findings.BindConsents(d.needed, d.hash); err == nil {
+				line = "`" + v1alpha1.AnnotationConsents + ": " + findings.FormatConsentAnnotation(bound) + "`"
+			}
+			honoured := lint.HonouredConsents(d.doc.Policy)
+			st := consentPresent
+			for _, c := range d.needed {
+				if !slices.Contains(honoured, c) {
+					st = consentMissing
+				}
+			}
+			status = append(status, st)
+		}
 		have := "none"
 		if d.kept != "" {
-			have = mdCode(d.kept)
-		}
-		line, status := "-", consentUnneeded
-		if len(d.needed) > 0 {
-			present := fileConsents(d.kept)
-			line = "`" + v1alpha1.AnnotationConsents + ": " + findings.FormatConsents(append(slices.Clone(present), d.needed...)) + "`"
-			status = consentPresent
-			for _, c := range d.needed {
-				if !slices.Contains(present, c) {
-					status = consentMissing
+			entries, err := findings.ParseConsentAnnotation(d.kept)
+			if err != nil {
+				have = "unparseable"
+				status = append(status, consentInvalid)
+			} else {
+				var parts []string
+				stale, current := false, false
+				for _, e := range entries {
+					if e.Hash == d.hash {
+						parts = append(parts, "`"+string(e.Consent)+"` for this spec")
+						current = true
+					} else {
+						parts = append(parts, "`"+string(e.Consent)+"` for an earlier spec")
+						stale = true
+					}
+				}
+				have = strings.Join(parts, ", ")
+				if stale {
+					status = append(status, consentStale)
+				}
+				if current && len(d.needed) == 0 {
+					status = append(status, consentUnneeded)
 				}
 			}
 		}
-		rows = append(rows, "| "+mdCode(d.cluster.Name)+" | "+mdCode(d.rel)+" | "+line+" | "+have+" | "+status+" |")
+		rows = append(rows, "| "+mdCode(d.cluster.Name)+" | "+mdCode(d.rel)+" | "+line+" | "+have+" | "+strings.Join(status, "; ")+" |")
 	}
 	if len(rows) == 0 {
 		return ""
 	}
-	return "\n## Consents the verify job reads\n\n`nomo verify` clears CLS-002 and CLS-003 only through the `" + v1alpha1.AnnotationConsents +
-		"` annotation in the file. gitops write keeps a value already in the file and never copies the plan's consents. Check each line in the diff.\n\n" +
+	return "\n## Consents the verify job reads\n\n`nomo verify` clears CLS-002 and CLS-003 only through entries of the `" + v1alpha1.AnnotationConsents +
+		"` annotation in the file that are bound to the hash of the file's spec (`<consent>@sha256:<hash>`), so a later change to the resource or the candidate needs a new line. " +
+		"gitops write keeps a value already in the file, never writes one, and never copies the plan's consents. A human adds each line below to its file; check it in the diff.\n\n" +
 		"| Cluster | File | Line verify needs | In the file | Status |\n|---|---|---|---|---|\n" + strings.Join(rows, "\n") + "\n"
 }
 
@@ -6789,9 +7213,11 @@ feat(delivery): add gitops write and PR.md
 Recomputes lint and classification from the plan's desired objects,
 writes files under the workspace layout, and regenerates an inert
 PR.md with findings, live status and adoption commands. Never runs git.
-Keeps a consents annotation already in a repository file and never
-copies the plan's (index open question 3, option b); PR.md shows the
-exact line verify needs for CLS-002 and CLS-003.
+Keeps a consents annotation already in a repository file verbatim and
+never writes one or copies the plan's (design 16.3 item 3). Only entries
+bound to the written spec's DesiredSpecHash clear CLS-002 and CLS-003,
+as in verify; PR.md shows the exact bound line a human adds and flags
+entries bound to an earlier spec.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -7877,12 +8303,12 @@ EOF
 
 ### M0.07-T13: Check the API server facts with envtest
 
-The unit tests use fakes. This suite runs the same code against a real kube-apiserver with the Nomothetes CRDs, on the 1.30.3 floor and the newest two minors, and pins the facts the design deviations rest on:
+The unit tests use fakes. This suite runs the same code against a real kube-apiserver with the Nomothetes CRDs, on the Kubernetes floor (envtest 1.33.0, design §16.3 item 1) and the newest two minors, and pins the facts the design deviations rest on:
 
 - the generateName dry-run with a cleared embedded name passes the CRD rules, and the same create with the embedded name kept is rejected (DESIGN DEVIATION 2);
 - `fieldValidation=Strict` turns an unknown field into 400 Bad Request, which `dryRun` maps to `SPEC-004`;
 - a PUT with a stale resourceVersion, or with a different uid, is 409, and a create over an existing policy is 409 AlreadyExists (DESIGN DEVIATION 1);
-- `SelfSubjectReview` and the kube-system uid work, and a full plan then apply round trip writes `applied-by` and `consents`, after which re-applying the same plan is refused `LiveChanged`.
+- `SelfSubjectReview` and the kube-system uid work, and a full plan then apply round trip writes `applied-by` and the bound `consents` annotation, whose entries name `render.DesiredSpecHash` of the spec as the API server stored it, so the operator honours them (M0.03; design §16.3 item 3). Re-applying the same plan is then refused `LiveChanged`.
 
 envtest serves no Cilium CRDs, so these cases render no children; the kind e2e (M0.09) covers children. The suite passes on its first run; if it fails, the code or a fact is wrong. Do not weaken it.
 
@@ -8087,8 +8513,21 @@ func TestEnvtestPlanAndApply(t *testing.T) {
 		t.Fatalf("apply without an operator: %+v", res)
 	}
 	live, _ := delivery.GetLive(ctx, apiserver.Client, v1alpha1.KindManagedPolicy, "shop", "envapply")
-	if live.GetAnnotations()[v1alpha1.AnnotationAppliedBy] != res.Observed.Applier || live.GetAnnotations()[v1alpha1.AnnotationConsents] != "unshadowed,widening" {
+	if live.GetAnnotations()[v1alpha1.AnnotationAppliedBy] != res.Observed.Applier {
 		t.Fatalf("annotations = %v", live.GetAnnotations())
+	}
+	// Design §16.3 item 3: each consent names the hash of the spec the API
+	// server stored, which is what the operator hashes (M0.03).
+	spec, err := delivery.SpecOf(live.Object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := render.DesiredSpecHash(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := live.GetAnnotations()[v1alpha1.AnnotationConsents], "unshadowed@"+h+",widening@"+h; got != want {
+		t.Fatalf("consents = %q, want %q", got, want)
 	}
 	if _, err := delivery.Apply(ctx, ai); refusalOf(t, err) != delivery.RefusalLiveChanged {
 		t.Fatalf("re-applying a used plan must refuse: %v", err)
@@ -8103,12 +8542,14 @@ func TestEnvtestPlanAndApply(t *testing.T) {
 
 ```bash
 make tools
-for v in 1.30.3 1.36.2 1.37.0; do
+for v in 1.33.0 1.36.2 1.37.0; do
   KUBEBUILDER_ASSETS="$(bin/setup-envtest-v0.25.3 use $v \
     --index https://raw.githubusercontent.com/kubernetes-sigs/controller-tools/1031496fc98a4f51010c3bdfdeb57b5d67bea7bd/envtest-releases.yaml \
-    --bin-dir bin/k8s -p path)" go test -tags envtest -count=1 ./internal/delivery/
+    --bin-dir "$PWD/bin/k8s" -p path)" go test -tags envtest -count=1 ./internal/delivery/
 done
 ```
+
+`--bin-dir` must be absolute: `go test` runs inside the package directory, so a relative path fails with `fork/exec bin/k8s/k8s/1.33.0-darwin-arm64/etcd: no such file or directory` (as in M0.04). 1.33.0 is the Kubernetes floor (`version.EnvtestFloorVersion`, the first entry of the Makefile's `ENVTEST_K8S_VERSIONS`).
 
 Expected: three lines `ok  	github.com/nomothetes/nomothetes/internal/delivery`. Without `-tags envtest` the suite does not build, so `make test` is unaffected:
 
@@ -8126,9 +8567,10 @@ git add internal/delivery/delivery_envtest_test.go
 git commit -F - <<'EOF'
 test(delivery): pin the API server facts behind plan and apply
 
-envtest on 1.30.3, 1.36.2 and 1.37.0: generateName dry-runs need the
-embedded name cleared, Strict unknown fields are 400, uid and
-resourceVersion are PUT preconditions, and plan then apply round-trips.
+envtest on 1.33.0 (the floor), 1.36.2 and 1.37.0: generateName
+dry-runs need the embedded name cleared, Strict unknown fields are 400,
+uid and resourceVersion are PUT preconditions, and plan then apply
+round-trips with consents bound to the stored spec's hash.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -8144,7 +8586,7 @@ EOF
 - `dlvPrompt` asks a human to type a name. It exists only when standard input and standard error are both terminals: then a human is present, and the sanitized summary may go to stderr. Claude's Bash tool has no terminal, so it always needs `--yes`.
 - `dlvRefusal` turns a refusal into an exit-5 envelope whose item names the refusal, its fixed explanation and, under `observed`, the detail.
 
-`plan` takes exactly one `--context`. Its item carries the class, the dry-run outcome, the objects with labels and live state, and, when the plan file was written, its sha256, expiry and, under `observed`, the path and the exact `nomo apply --plan <path> --expect-sha256 <h>` line. Its evidence label is `estimate`, because flips and widening come from selector analysis. `apply` takes its context from the plan file. `gitops write` is a subcommand of `gitops`.
+`plan` takes exactly one `--context`. Its item carries the class, the dry-run outcome, the objects with labels and live state, and, when the plan file was written, its sha256, expiry and, under `observed`, the path and the exact `nomo apply --plan <path> --expect-sha256 <h>` line. Its evidence label is `estimate`, because flips and widening come from selector analysis. Its exit code comes from the findings, so a plan written under `--accept inconclusive` exits 3 with `written: true`, and the table says what could not be evaluated (design §16.3 item 4). `--accept`'s help lists `findings.PlanConsents`, which now ends with `inconclusive`. `apply` takes its context from the plan file; its table says when it applied under `inconclusive`, which is why it exits 3. `gitops write` is a subcommand of `gitops`.
 
 These three commands replace their M0.01 stubs, so the stub test in `root_test.go` must stop listing them.
 
@@ -8178,6 +8620,7 @@ import (
 	"github.com/nomothetes/nomothetes/internal/delivery"
 	dt "github.com/nomothetes/nomothetes/internal/delivery/deliverytest"
 	"github.com/nomothetes/nomothetes/internal/exitcode"
+	"github.com/nomothetes/nomothetes/internal/findings"
 )
 
 var dlvNow = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
@@ -8337,6 +8780,63 @@ func TestDlvPlanThenApply(t *testing.T) {
 	env = dlvDecode(t, out2)
 	if code != exitcode.PlanRefused || !strings.Contains(string(env.Items[0]), `"refusal":"LiveChanged"`) {
 		t.Fatalf("second apply of the same plan: code=%d env=%s", code, env.Items)
+	}
+}
+
+// Design §16.3 item 4 end to end: plan exits 3 and writes a plan file only
+// with --accept inconclusive; apply recomputes, goes ahead and writes the
+// consent bound to the spec.
+func TestDlvConsentInconclusive(t *testing.T) {
+	info := []runtime.Object{dt.InfoConfigMap("1.20.5", true, dlvNow)}
+	eval := []findings.Finding{findings.New(findings.EVAL001, findings.Observed{Kind: "ManagedPolicy", Namespace: "shop", Name: "api"})}
+	reader := dt.NewCluster(t, dt.Options{User: "claude", Kube: info, Deny: []string{"managedpolicies"}})
+	a, out := dlvTestApp(t, map[string]*delivery.Cluster{"kind-nomo": reader})
+	dlvDeps = func(*App, *Kube) delivery.Deps { return dt.Deps(nil, eval) }
+	dir := dlvRepoDir(t, true)
+	planPath := filepath.Join(dir, "plan.json")
+	file := filepath.Join(dir, "api.yaml")
+
+	code := dlvRun(a, "plan", file, "--context", "kind-nomo", "--repo", dir, "--out", planPath, "--accept", "unshadowed", "-o", "json")
+	if env := dlvDecode(t, out); code != exitcode.Inconclusive || env.ExitCode != exitcode.Inconclusive {
+		t.Fatalf("cannot evaluate without consent: code=%d env=%+v", code, env)
+	}
+	if _, err := os.Stat(planPath); !os.IsNotExist(err) {
+		t.Fatal("no plan file may be written without consent inconclusive")
+	}
+
+	code = dlvRun(a, "plan", file, "--context", "kind-nomo", "--repo", dir, "--out", filepath.Join(dir, "table.json"), "--accept", "unshadowed,inconclusive", "-o", "table")
+	if code != exitcode.Inconclusive || !strings.Contains(out.String(), "written with consent inconclusive: nomo could not evaluate EVAL-001") {
+		t.Fatalf("plan table: code=%d\n%s", code, out)
+	}
+	out.Reset()
+
+	code = dlvRun(a, "plan", file, "--context", "kind-nomo", "--repo", dir, "--out", planPath, "--accept", "unshadowed,inconclusive", "-o", "json")
+	env := dlvDecode(t, out)
+	var item dlvPlanItem
+	if err := json.Unmarshal(env.Items[0], &item); err != nil {
+		t.Fatal(err)
+	}
+	consented := false
+	for _, f := range env.Findings {
+		consented = consented || (f.Code == "EVAL-001" && f.Consented)
+	}
+	if code != exitcode.Inconclusive || !item.Written || !consented {
+		t.Fatalf("plan with consent inconclusive: code=%d item=%+v findings=%+v", code, item, env.Findings)
+	}
+
+	writer := dt.NewCluster(t, dt.Options{User: "alice", Kube: info})
+	a2, out2 := dlvTestApp(t, map[string]*delivery.Cluster{"kind-nomo": writer})
+	dlvDeps = func(*App, *Kube) delivery.Deps { return dt.Deps(nil, eval) }
+	code = dlvRun(a2, "apply", "--plan", planPath, "--expect-sha256", item.SHA256, "--yes", "--repo", dir, "--timeout", "30ms", "-o", "json")
+	if env := dlvDecode(t, out2); code != exitcode.Inconclusive || env.Kind != "ApplyResult" {
+		t.Fatalf("apply: code=%d env=%+v", code, env)
+	}
+	live, err := delivery.GetLive(context.Background(), writer.Client, v1alpha1.KindManagedPolicy, "shop", "api")
+	if err != nil || live == nil {
+		t.Fatalf("live = %v, %v", live, err)
+	}
+	if v := live.GetAnnotations()[v1alpha1.AnnotationConsents]; !strings.HasPrefix(v, "inconclusive@sha256:") || !strings.Contains(v, ",unshadowed@sha256:") {
+		t.Fatalf("consents annotation = %q, want both consents bound to the spec", v)
 	}
 }
 
@@ -8732,8 +9232,16 @@ func newPlanCmd(a *App) *cobra.Command {
 				item.SHA256, item.ExpiresAt = r.SHA256, &exp
 				item.Observed.Path, item.Observed.ApplyCommand = r.Path, delivery.ApplyCommand(r.Path, r.SHA256)
 			}
+			// Design §16.3 item 4: a plan written under --accept inconclusive
+			// says what nomo could not evaluate.
+			var notEvaluated []string
+			for _, f := range r.Computed.Findings {
+				if f.Severity == findings.Inconclusive && f.Consented {
+					notEvaluated = append(notEvaluated, string(f.Code))
+				}
+			}
 			env.Items = []any{item}
-			return a.Emit(env, func(w io.Writer) error { return dlvPlanTable(w, item) })
+			return a.Emit(env, func(w io.Writer) error { return dlvPlanTable(w, item, notEvaluated) })
 		}),
 	}
 	cmd.Flags().StringArrayVar(&contexts, "context", nil, "kubeconfig context to plan against (exactly one)")
@@ -8743,7 +9251,7 @@ func newPlanCmd(a *App) *cobra.Command {
 	return cmd
 }
 
-func dlvPlanTable(w io.Writer, item dlvPlanItem) error {
+func dlvPlanTable(w io.Writer, item dlvPlanItem, notEvaluated []string) error {
 	cluster := item.Observed.Cluster
 	if cluster == "" {
 		cluster = "not in nomothetes.yaml (counts as prod)"
@@ -8764,6 +9272,9 @@ func dlvPlanTable(w io.Writer, item dlvPlanItem) error {
 	}
 	if item.Written {
 		fmt.Fprintf(w, "plan written to %s, valid until %s\n", item.Observed.Path, item.ExpiresAt.UTC().Format(time.RFC3339))
+		if len(notEvaluated) > 0 {
+			fmt.Fprintf(w, "written with consent inconclusive: nomo could not evaluate %s (exit 3); apply checks them again\n", strings.Join(notEvaluated, ", "))
+		}
 		fmt.Fprintf(w, "a human with a write credential runs:\n  %s\n", item.Observed.ApplyCommand)
 	} else {
 		fmt.Fprintln(w, "no plan file written: resolve or consent to the findings below")
@@ -8782,6 +9293,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -8865,6 +9377,15 @@ func dlvApplyTable(w io.Writer, env *envelope.Envelope) error {
 				if o.Ready == "True" && !o.Verified {
 					fmt.Fprintln(w, "    AppliedUnverified: written, but the controller gave no verdict")
 				}
+			}
+			var notEvaluated []string
+			for _, f := range v.Findings {
+				if f.Severity == findings.Inconclusive && f.Consented {
+					notEvaluated = append(notEvaluated, string(f.Code))
+				}
+			}
+			if len(notEvaluated) > 0 {
+				fmt.Fprintf(w, "applied under consent inconclusive: nomo could not evaluate %s, so apply exits 3\n", strings.Join(notEvaluated, ", "))
 			}
 		}
 	}
@@ -8993,9 +9514,11 @@ git commit -F - <<'EOF'
 feat(cli): add nomo plan, apply and gitops write
 
 plan takes exactly one --context and prints the apply line with the
-plan's sha256; apply takes its context from the plan and refuses with
-exit 5; gitops write never runs git. Shared glue enforces the context
-rules and the terminal-only prompt.
+plan's sha256; a plan written under --accept inconclusive exits 3 and
+says what was not evaluated (design 16.3 item 4). apply takes its
+context from the plan and refuses with exit 5; gitops write never runs
+git. Shared glue enforces the context rules and the terminal-only
+prompt.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -9003,7 +9526,7 @@ EOF
 
 ### M0.07-T15: CLI `status`, `doctor` and `explain`
 
-`status` and `doctor` fan out over `--context` values or `--all-contexts`, at most 4 at a time. A context that cannot be read is listed in `observed.serverMessages` and makes the envelope incomplete; the exit code follows `CombineExit` (exit 6 for a partial fan-out, exit 4 when every context failed). `status` exits non-zero only with `--wait` (1 for Ready=False, 3 when not settled) or for findings under `--fail-on warning`. The `status` table starts with one `GATE BYPASSED BY ANNOTATION: <text> (<object>)` line per `accepted` annotation (design §6, `BYPASS-001`). That is the one M0 form M0.05 defines: `<text>` is the annotation after `sanitize.String` (newlines, controls and bidi characters removed), capped at 200 runes, so it cannot fake table rows; `<object>` is `<ns>/<name>`, or `<name>` for a cluster-scoped policy. Like lint's and verify's line, it names no context; the rows below show which contexts hold the policy. `explain` is offline.
+`status` and `doctor` fan out over `--context` values or `--all-contexts`, at most 4 at a time. A context that cannot be read is listed in `observed.serverMessages` and makes the envelope incomplete; the exit code follows `CombineExit` (exit 6 for a partial fan-out, exit 4 when every context failed). `status` exits non-zero only with `--wait` (1 for Ready=False, 3 when not settled) or for findings under `--fail-on warning`. The `status` table starts with one `GATE BYPASSED BY ANNOTATION: <text> (<object>)` line per `accepted` annotation (design §6, `BYPASS-001`). That is the one M0 form M0.05 defines: `<text>` is the annotation after `sanitize.String` (newlines, controls and bidi characters removed), capped at 200 runes, so it cannot fake table rows; `<object>` is `<ns>/<name>`, or `<name>` for a cluster-scoped policy. Like lint's and verify's line, it names no context; the rows below show which contexts hold the policy. Its last column, CONSENTS, lists `status.appliedBy.consents`: only the consents the operator honours for the current spec, so `inconclusive` shows where `apply` used it (design §16.3 items 3 and 4). `--wait` does not count a held update (`Accepted=Unknown Pending`) as settled (§16.3 item 2). `explain` is offline.
 
 **Files:**
 - Modify (replace the whole file): `internal/cli/cmd_status.go`, `internal/cli/cmd_doctor.go`, `internal/cli/cmd_explain.go`
@@ -9049,7 +9572,7 @@ func TestDlvReadContextRules(t *testing.T) {
 func TestDlvStatusTableShowsBypassFirst(t *testing.T) {
 	var b strings.Builder
 	items := []delivery.StatusItem{
-		{Context: "kind-nomo", Kind: "ManagedPolicy", Present: true,
+		{Context: "kind-nomo", Kind: "ManagedPolicy", Present: true, Consents: []string{"inconclusive", "narrowing"},
 			Observed: delivery.StatusObserved{Namespace: "shop", Name: "api", Accepted: "incident 42\nkind-nomo ManagedPolicy shop/x True"}},
 		{Context: "kind-nomo", Kind: "ClusterManagedPolicy", Present: true,
 			Observed: delivery.StatusObserved{Name: "baseline", Accepted: "INC-7 (prod)"}},
@@ -9063,6 +9586,11 @@ func TestDlvStatusTableShowsBypassFirst(t *testing.T) {
 	}
 	if lines[1] != "GATE BYPASSED BY ANNOTATION: INC-7 (prod) (baseline)" {
 		t.Fatalf("second line = %q", lines[1])
+	}
+	// The consents the operator honours for the current spec close each row.
+	if !strings.HasSuffix(lines[2], "CONSENTS") || !strings.HasSuffix(strings.TrimRight(lines[3], " "), "inconclusive,narrowing") ||
+		!strings.HasSuffix(strings.TrimRight(lines[4], " "), "-") {
+		t.Fatalf("rows = %q", lines[2:5])
 	}
 }
 
@@ -9124,6 +9652,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -9241,14 +9770,20 @@ func dlvStatusTable(w io.Writer, items []delivery.StatusItem) error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "CONTEXT\tKIND\tPOLICY\tREADY\tREASON\tACCEPTED\tTRUSTED\tDIVERGENT")
+	fmt.Fprintln(tw, "CONTEXT\tKIND\tPOLICY\tREADY\tREASON\tACCEPTED\tTRUSTED\tDIVERGENT\tCONSENTS")
 	for _, it := range items {
 		if !it.Present {
-			fmt.Fprintf(tw, "%s\t%s\t%s\tabsent\t-\t-\t-\t-\n", it.Context, it.Kind, dlvRef(it.Observed.Namespace, it.Observed.Name))
+			fmt.Fprintf(tw, "%s\t%s\t%s\tabsent\t-\t-\t-\t-\t-\n", it.Context, it.Kind, dlvRef(it.Observed.Namespace, it.Observed.Name))
 			continue
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%v\t%v\n", it.Context, it.Kind, dlvRef(it.Observed.Namespace, it.Observed.Name),
-			it.Ready.Status, it.Ready.Reason, it.Accepted.Status, it.Trusted, it.Divergent)
+		// Consents are checked against findings.PlanConsents (StatusOf), so
+		// they are fixed words; "-" when the operator honours none.
+		consents := strings.Join(it.Consents, ",")
+		if consents == "" {
+			consents = "-"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%v\t%v\t%s\n", it.Context, it.Kind, dlvRef(it.Observed.Namespace, it.Observed.Name),
+			it.Ready.Status, it.Ready.Reason, it.Accepted.Status, it.Trusted, it.Divergent, consents)
 	}
 	return tw.Flush()
 }
@@ -9431,7 +9966,7 @@ status and doctor fan out four contexts at a time and exit 6 on a
 partial fan-out; status --wait exits 1 or 3; explain covers finding
 codes, condition reasons and apply refusals. The status table prints
 bypasses in the one M0 form, "GATE BYPASSED BY ANNOTATION: <text>
-(<object>)".
+(<object>)", and the consents the operator honours for each spec.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -10353,13 +10888,13 @@ with:
 In `internal/delivery/refusal.go`, replace:
 
 ```go
-	{RefusalUnconsented, "Recomputation found a blocking finding the plan has no consent for."},
+	{RefusalUnconsented, "Recomputation found a blocking finding the plan has no consent for, or one nomo cannot evaluate that the plan's consents do not clear (inconclusive clears only EVAL-001 to EVAL-004)."},
 ```
 
 with:
 
 ```go
-	{RefusalUnconsented, "Recomputation found a blocking finding the plan has no consent for. If plan labelled a rollback Revert, run apply with the --repo plan used: Revert needs the same Git history."},
+	{RefusalUnconsented, "Recomputation found a blocking finding the plan has no consent for, or one nomo cannot evaluate that the plan's consents do not clear (inconclusive clears only EVAL-001 to EVAL-004). If plan labelled a rollback Revert, run apply with the --repo plan used: Revert needs the same Git history."},
 ```
 
 `internal/delivery/history.go`:
@@ -10971,22 +11506,23 @@ EOF
 
 - [ ] `make fmt-check` prints nothing and `make lint` reports `0 issues.`
 - [ ] `make test` passes, including `internal/delivery`, `internal/planfile`, `internal/findings` and `internal/cli`.
-- [ ] `make envtest-matrix` passes on 1.30.3, 1.36.2 and 1.37.0, including `internal/delivery`.
+- [ ] `make envtest-matrix` passes on 1.33.0, 1.36.2 and 1.37.0, including `internal/delivery`.
 - [ ] `go mod tidy` leaves `go.mod` and `go.sum` unchanged.
 - [ ] `internal/planfile/summary_stub.go` and `summary_stub_test.go` are gone; `planfile.Summary` returns the summary and never exceeds 1024 bytes.
 - [ ] None of `cmd_{plan,apply,gitops,status,doctor,explain,wrap,rollback,diff,uninstall,init}.go` calls `stubCommand`, and `TestStubCommandsExitWithEnvironment` lists none of them.
-- [ ] `plan` refuses zero or several `--context` values (exit 2), writes a plan file only when it exits 0, and prints the `nomo apply --plan <path> --expect-sha256 <h>` line.
-- [ ] `apply` refuses with exit 5 for every row of the T6 table (including a policy that is being deleted), never reads a non-regular file, needs `--yes` without a terminal, writes `applied-by`, `consents` and `plan-hash`, keeps the live policy's finalizers and ownerReferences on update, puts the planner, applier and cluster name under `observed`, and reports `AppliedUnverified` with `verified: false`.
-- [ ] `planfile.Summary` lists added and removed deny rules, not only their count, and shows the resource's selector when the candidate changes it.
-- [ ] `status` and `doctor` exit 6 when some contexts fail and 4 when all do; `status --wait` exits 1 for Ready=False and 3 when not settled; the `status` table starts with a `GATE BYPASSED BY ANNOTATION: <text> (<object>)` line per `accepted` annotation.
+- [ ] `plan` refuses zero or several `--context` values (exit 2), writes a plan file only when `findings.Cleared` holds (exit 0, or exit 3 with `--accept inconclusive` covering every inconclusive finding, never WAVE-002), and prints the `nomo apply --plan <path> --expect-sha256 <h>` line.
+- [ ] `apply` refuses with exit 5 for every row of the T6 table (including a policy that is being deleted, and recomputed findings that `findings.Cleared` rejects), never reads a non-regular file, needs `--yes` without a terminal, writes `applied-by`, `plan-hash` and, when the plan has consents, the `consents` annotation bound to each object's `render.DesiredSpecHash` (and drops any of the three copied from a file), keeps the live policy's finalizers and ownerReferences on update, puts the planner, applier and cluster name under `observed`, reports `AppliedUnverified` with `verified: false`, exits 3 after a write that `inconclusive` covered, and waits on a held update (`Accepted=Unknown Pending`) instead of failing it.
+- [ ] `planfile.Summary` lists added and removed deny rules, not only their count, shows the resource's selector when the candidate changes it, and has a `NOT EVALUATED:` line when the plan holds inconclusive findings.
+- [ ] `status` and `doctor` exit 6 when some contexts fail and 4 when all do; `status --wait` exits 1 for Ready=False and 3 when not settled, a held update included; the `status` table starts with a `GATE BYPASSED BY ANNOTATION: <text> (<object>)` line per `accepted` annotation, and each item shows `status.appliedBy.consents`.
+- [ ] `doctor`'s `api` check fails below Kubernetes 1.33 (`version.KubernetesSupported` on `GitVersion`), names `version.KubernetesFloor` in its fix, and passes `v1.33.13+k3s2` (the DGX Spark).
 - [ ] `planfile.Summary` prints each bypass in that same form, at the start of a line, and its first line stays `nomo apply: ...`.
 - [ ] `doctor`'s `gitops-flux` and `gitops-argocd` warnings say the applier is usually cluster-admin, so the authorizer VAP is inert for it, and name the appliers.
 - [ ] `gitops write` writes files under the layout and PR.md, never runs git, and refuses blocking findings that no consent can clear.
-- [ ] `gitops write` keeps a `policy.nomothetes.io/consents` value already in a repository file, never copies the plan's consents, marks that file's CLS-002 and CLS-003 consented as `verify` would, and PR.md shows the exact annotation line `verify` needs and whether the file has it.
+- [ ] `gitops write` keeps a `policy.nomothetes.io/consents` value already in a repository file verbatim, never writes one or copies the plan's consents, marks that file's CLS-002 and CLS-003 consented only through entries bound to the written spec's `render.DesiredSpecHash` (as `verify` would), and PR.md shows the exact bound line `verify` needs, whether the file has it, and which entries are bound to an earlier spec.
 - [ ] A file restored by `nomo rollback` plans as Revert, with REV-001 and no consent, when `--repo` holds its history; a change that is only committed is not its own Revert; `apply` recomputes from its own `--repo` and refuses with exit 5 when that history is missing (T19).
 - [ ] `wrap --from-cluster` drops annotations and labels, sets `adopt`, and turns `spec.description` into a `nomo-observed (untrusted):` comment.
 - [ ] `uninstall --keep-enforcing` removes VAPs and CRDs only after garbage collection released every child and no policy came back.
-- [ ] `WAVE-002` and `OWN-001` exist in the catalogue, in a `refactor(contract): ...` commit.
+- [ ] `WAVE-002` and `OWN-001` exist in the catalogue, in a `refactor(contract): ...` commit, and no consent clears WAVE-002.
 - [ ] Once M0.04 T9 has landed, T18 is done: `doctor` has a `query-api-exposure` check.
 - [ ] No test assumes an order of `findings.Catalogue`.
 - [ ] The owners of M0.09-T8 and M0.08-T4 have the changes listed under "Changes other plans must make".
@@ -10994,16 +11530,16 @@ EOF
 
 ## Appendix A: Verified facts this plan relies on
 
-Checked on 2026-12-01. "Ran" means it was executed against the code in this plan.
+Checked on 2026-12-01, and again on 2026-12-03 for the owner decisions (design §16.3). "Ran" means it was executed against the code in this plan.
 
 | Fact | Source | Used in |
 |---|---|---|
 | controller-runtime v0.25.3 `Client.Apply` has no fieldValidation option; `client.FieldValidation` applies to Create, Update and Patch. | controller-runtime v0.25.3 `pkg/client/options.go`, `fieldvalidation.go` | T6 (deviation 1) |
 | A resourceVersion in an apply body is a precondition only on update; create-via-apply wipes it. A uid against a missing object is 409. | apiserver v0.37.3 `registry/generic/registry/store.go`; kubernetes `TestCreateOnApplyFailsWithUID` | T6 |
-| A PUT with a stale resourceVersion or a different uid is 409; a create over an existing policy is 409 AlreadyExists; a PUT that changes nothing does not bump the resourceVersion. | ran: envtest 1.30.3 and 1.37.0 (T13) | T6, T13 |
+| A PUT with a stale resourceVersion or a different uid is 409; a create over an existing policy is 409 AlreadyExists; a PUT that changes nothing does not bump the resourceVersion. | ran: envtest 1.33.0, 1.36.2 and 1.37.0 (T13, 2026-12-03) | T6, T13 |
 | `fieldValidation=Strict` makes an unknown field a 400 Bad Request, not a warning. | Kubernetes API concepts; ran: envtest (T13) | T5 (`SPEC-004`) |
-| VAPs run on dry-run requests; the children-guard reserves managed-by and `nmt` names for the operator. | apiserver v1.30.0 validating dispatcher; design §3 | T5 (deviation 2) |
-| With generateName, CRD CEL sees the generated name, so an embedded `metadata.name` equal to the real name is rejected; cleared, the dry-run passes. | ran: envtest 1.30.3 and 1.37.0 (T13) | T5 (deviation 2) |
+| VAPs run on dry-run requests; the children-guard reserves managed-by and `nmt` names for the operator. | apiserver validating-policy dispatch, read at v1.30.0 and again at v0.37.3 (no dry-run skip; `plugin/cel/condition.go` passes `request.dryRun`); design §3 | T5 (deviation 2) |
+| With generateName, CRD CEL sees the generated name, so an embedded `metadata.name` equal to the real name is rejected; cleared, the dry-run passes. | ran: envtest 1.33.0, 1.36.2 and 1.37.0 (T13, 2026-12-03) | T5 (deviation 2) |
 | `authentication.k8s.io/v1` SelfSubjectReview is stable since 1.28 and allowed to every authenticated user. It works in envtest. | Kubernetes authentication docs; ran (T13) | T5, T6 |
 | The garbage collector orphans dependents with a PATCH that removes the ownerReference, and strips the owner's finalizer with a PATCH. envtest has no garbage collector. | kubernetes v1.30.0 `garbagecollector.go`, `operations.go`; controller-runtime envtest docs | T12 (wait for ownerReferences; M0.04 must exempt systemDeleters for those UPDATEs) |
 | Deleting a CRD deletes its custom resources straight from storage, and the GC then deletes their children. | apiextensions-apiserver `crd_finalizer.go` | T12 (check before CRD delete) |
@@ -11011,7 +11547,9 @@ Checked on 2026-12-01. "Ran" means it was executed against the code in this plan
 | client-go v0.37.3 `discovery.DiscoveryInterfaces` has `ServerVersionWithContext` and `ServerResourcesForGroupVersionWithContext`; `fake.NewSimpleClientset` is not deprecated. | client-go v0.37.3 `discovery/discovery_client.go`, `kubernetes/fake` | T8 |
 | `metav1.FieldsV1.Raw` is deprecated for direct access; `metav1.NewFieldsV1` builds one. staticcheck flags the former. | apimachinery v0.37.3; ran: golangci-lint v2.15.0 | T4 |
 | Argo CD tracks objects with the `argocd.argoproj.io/tracking-id` annotation; Flux labels applied objects `kustomize.toolkit.fluxcd.io/name` and `/namespace` (or `helm.toolkit.fluxcd.io/*`), and its field managers are `kustomize-controller` and `helm-controller`. Manager names are client-chosen hints. | Argo CD and Flux documentation; design §3 | T4 (`GitOpsOwner`, `OWN-001`) |
-| Kubernetes 1.30 has been upstream end-of-life since 2025-07-15; controller-runtime promises N-3 to N-4. The suite passes on 1.30.3. | kubernetes/website `eol.yaml`; controller-runtime `VERSIONING.md`; ran (T13) | open question 6 |
+| The Kubernetes floor is 1.33 (design §16.3 item 1); 1.30 has been upstream end-of-life since 2025-07-15, and controller-runtime promises N-3 to N-4. envtest 1.33.0 is the newest 1.33 build in the pinned index. The suite passes on 1.33.0. | M0.01 Appendix A and D.1; ran (T13, 2026-12-03) | T8, T13, open question 6 |
+| `version.KubernetesSupported` reads `GitVersion`, because providers add `+` to `Minor` (`"33+"`) but keep a `vMAJOR.MINOR.PATCH` prefix in `GitVersion`, for example k3s `v1.33.13+k3s2` on the DGX Spark. | M0.01-T29; ran: `TestDoctorKubernetesFloor` (T8) against the fake discovery | T8 |
+| After apply writes `<consent>@<DesiredSpecHash>` entries, the hash of the spec read back from the API server equals the hash apply bound, so the operator honours them. | ran: envtest 1.33.0, 1.36.2 and 1.37.0 (T13, 2026-12-03); M0.01-T21 `TestDesiredSpecHashSurvivesTheAPIServer` | T6, T13 |
 | With `log.follow=true` in a user's config, `git log -- PATH` follows renames; `--no-follow` turns that off. | ran: git 2.55.0 | T19 |
 | Without `--literal-pathspecs`, a `*` in a `git log -- PATH` argument is a glob that matches other files; with it, the path is literal. The global option works after `-C DIR`, so `ExecGit` can pass it as the first argument. | ran: git 2.55.0 | T19 |
 | `git cat-file blob C:PATH` exits 128 when PATH is absent at C, and `git log HEAD` exits 128 in a repository with no commits; both read as "no history". | ran: git 2.55.0 | T19 |
@@ -11025,7 +11563,9 @@ Checked on 2026-12-01. "Ran" means it was executed against the code in this plan
 | §6 apply: "SSA (field manager nomothetes-cli) and a resourceVersion precondition" | apply has no fieldValidation; RV is no precondition on create; SSA keeps other managers' fields | Create, or PUT with planned uid and resourceVersion, Strict (deviation 1) |
 | §6 plan: Strict dry-run create (generateName) of the MP and each rendered child with the human's credential | CRD CEL rejects the embedded name with generateName; VAPs run on dry-runs and reserve managed-by and `nmt` names | Cleared embedded name, `applied-by` set, stripped child copies with `nomo-dryrun-` (deviation 2) |
 | §3 step 4 and §10: "Strict warning" | Strict unknown fields are 400 | The dry-run maps 400 (and 403, 404, 409, 422, 405, kind not served) to `SPEC-004` |
-| §6 waves: "exits 3 unless the operator's field manager wrote the status subresource..." | no finding code existed | `WAVE-002`, severity inconclusive (contract change) |
+| §6 waves: "exits 3 unless the operator's field manager wrote the status subresource..." | no finding code existed | `WAVE-002`, severity inconclusive, no consent, not even `inconclusive` (§16.3 item 4) (contract change) |
+| §16.3 item 3, before its 2026-12-03 clarification: each consents entry names "the `resource` content hash". *Resolved: the clarified item 3 says the hash covers `resource` and `candidate` together, so this is no longer a conflict.* | a candidate-only policy has no resource, and an update under evaluation keeps its resource while the candidate changes | Entries name `render.DesiredSpecHash`, resource and candidate together, as the design now says (M0.01 Appendix B item 18 and deviation 18, both resolved) |
+| §16.3 item 2: a probe that is not valid in 2 minutes holds the update | M0.01-T5: a held update shows `Accepted=Unknown Pending` and `Ready=False NotAccepted`, which the wait loops would read as a settled failure | `Settled` and `StatusItem.Settled` treat a held update as not settled; `apply` and `status --wait` exit 3 at the timeout (T6, T7) |
 | §6 plan: "warns when Argo CD or Flux owns the live MP" | no finding code existed | `OWN-001`, warning (contract change) |
 | §3 cleanup: `uninstall --keep-enforcing` waits for GC | GC orphaning is a PATCH; a CRD delete with policies left deletes every child | Wait for every ownerReference to go, re-list, then delete (deviation 15) |
 | §6 classifier: Revert is "contentHash equals an earlier `resource` on the base branch"; §6 rollback: "The result is classified as Revert" | `plan` and `apply` have no base branch, and `apply` has no file path; a committed change appears in its own history | HEAD's history of the layout path, newest equal commits skipped, from each command's own `--repo` (T19, deviation 17) |

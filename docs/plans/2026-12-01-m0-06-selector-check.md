@@ -6,16 +6,17 @@
 
 **Architecture:** `internal/selector` is a pure package. It parses CNP, CCNP and Kubernetes NetworkPolicy objects the way the cilium-agent imports them, evaluates their selectors against CiliumEndpoint identity labels, and compares the cluster before and after a change. `internal/cli/cmd_check.go` reads the cluster with the caller's read-only credential (nomothetes-info, discovery, CiliumEndpoints, policies, tiered-policy kinds), renders each policy document with `render.Render`, calls `selector.Analyze`, and prints a `CheckResult` envelope with the evidence label `estimate`.
 
-**Tech Stack:** Go toolchain go1.27.4 (go.mod `go 1.26.0`); k8s.io/apimachinery v0.37.3 (`pkg/api/validate/content` for label syntax); k8s.io/client-go v0.37.3 (discovery through `kubernetes.Interface`; fakes `dynamic/fake`, `kubernetes/fake` with its fake discovery, `testing`); sigs.k8s.io/controller-runtime v0.25.3 (`pkg/client/fake`); github.com/spf13/cobra v1.10.2; sigs.k8s.io/yaml v1.6.0; golangci-lint v2.15.0. No new modules: `go.mod` and `go.sum` do not change. The Cilium semantics follow the source of Cilium 1.18.17, 1.19.11 and 1.20.5; no Cilium package is imported (design principle 7).
+**Tech Stack:** Go toolchain go1.27.4 (go.mod `go 1.26.0`); k8s.io/apimachinery v0.37.3 (`pkg/api/validate/content` for label syntax); k8s.io/client-go v0.37.3 (discovery through `kubernetes.Interface`; fakes `dynamic/fake`, `kubernetes/fake` with its fake discovery, `testing`); sigs.k8s.io/controller-runtime v0.25.3 (`pkg/client/fake`); github.com/spf13/cobra v1.10.2; sigs.k8s.io/yaml v1.6.0; golangci-lint v2.15.0. No new modules: `go.mod` and `go.sum` do not change. The Cilium semantics follow the source of Cilium 1.18.17, 1.19.11 and 1.20.5; no Cilium package is imported (design principle 7). Kubernetes floor 1.33 (design §16.3 item 1, M0.01-T29): `check` reads only `networking.k8s.io/v1` NetworkPolicies, the nomothetes-info ConfigMap, Cilium's CRDs and the network-policy-api CRDs it finds through discovery, so nothing here depends on the Kubernetes minor and `check` makes no version check (`doctor`, M0.07, owns the floor check).
 
 **Depends on:**
 - `2026-12-01-m0-01-foundation.md`, all tasks. In particular: M0.01-T23 (the selector contract: `types.go`, `stub.go`, `stub_test.go`), T13 (finding codes CNP-*, SPEC-*, EVAL-*), T15 (envelope), T16 (manifest reader), T19 (nomothetes-info), T21 (render contract), T25 (`Kube`), T26 (`App`, `Emit`), T27 (command tree, `stub_check.go`, `root_test.go`).
-  - T19 as amended for index open question 5: `nomoinfo.FromConfigMap` ignores unknown fields and still requires schema `nomothetes.io/info/v1`. T17 tests this through `runCheck`.
+  - T13 as patched for design §16.3 item 4 (2026-12-03): EVAL-001 to EVAL-004 take `findings.ConsentInconclusive`, no other code does, `findings.ApplyConsents` reads each code's consent from the catalogue, and `findings.Cleared` says whether `plan` may write a plan file. A consented inconclusive finding still exits 3. T13's `TestRunCheckCannotEvaluate` and T18 rely on this.
+  - T19, as design §16.3 item 6 confirms: `nomoinfo.FromConfigMap` ignores unknown fields and still requires schema `nomothetes.io/info/v1`. T17 tests this through `runCheck`.
+  - T13 and T19 as patched for the owner's decision of 2026-12-03 on version skew: a nomothetes-info with another schema is CLI/operator skew outside N and N−1, an environment error (exit 4, design §10) that no consent clears (design §16.3 item 4). EVAL-004 covers only a nomothetes-info that is not found or stale, and unknown Cilium configuration. M0.01 changed only text for this. The code is here: T13's `checkReadInfo` returns every `FromConfigMap` error as an environment error, and T17's `TestRunCheckInfoSkew` row 2 pins it.
   - T21 as amended: the `hash.go` comment says a candidate's name follows its content, which includes `spec.log.value: nmt:c:<uid8>`. So a new owner uid gives a new candidate name, and a preview without a uid is provisional. T13 relies on this: it renders with the live uid.
-- `2026-12-01-m0-02-render.md`: `render.Render` implemented and `internal/render/stub.go` deleted. Tasks T1 to T12 use only render's types and can start before M0.02 lands. T13 to T17 need it.
-- `2026-12-01-m0-04-admission-chart.md`: M0.04-T9, for T17 only, and only if the owner puts the `FromConfigMap` change into T9's `refactor(contract)` commit instead of M0.01-T19.
+- `2026-12-01-m0-02-render.md`: `render.Render` implemented and `internal/render/stub.go` deleted. Tasks T1 to T12 use only render's types and can start before M0.02 lands. T13 to T18 need it.
 
-**Design refs:** §1 principles 2, 5, 6 and 7; §3 (Cilium candidate, child names and labels); §5 (nomothetes-info); §6 (`check`, findings catalogue, JSON contract, exit codes); §10 (CLI/operator skew: N and N−1 supported); §11 (unit tests for selectors); §14 (M0 row: "selector evaluator and `check` (1.5)").
+**Design refs:** §1 principles 2, 5, 6 and 7; §3 (Cilium candidate, child names and labels); §5 (nomothetes-info); §6 (`check`, findings catalogue, JSON contract, exit codes); §10 (CLI/operator skew: N and N−1 supported, otherwise exit 4); §11 (unit tests for selectors); §14 (M0 row: "selector evaluator and `check` (1.5)"); §16.3 (owner decisions of 2026-12-03: item 1 the 1.33 floor, item 4 `--accept inconclusive`, which never clears skew outside N and N−1, item 6 version skew, item 8 `ShadowUnsafe`).
 
 ---
 
@@ -24,7 +25,7 @@
 ### What this plan produces
 
 - `internal/selector/`: `labels.go`, `requirement.go`, `scope.go`, `match.go`, `endpoint.go`, `config.go`, `policy.go`, `evaluate.go`, `peers.go`, `analyze.go`, `widening.go`, `l7.go`, `fqdn.go`, each with a test file. They implement every function of the M0.01 contract (`EndpointFromCEP`, `ConfigFromInfo`, `Matches`, `Explain`, `Evaluate`, `Analyze`) with unchanged signatures.
-- `internal/cli/cmd_check.go`: `runCheck` (the shared entry point for `check` and `plan`), `gatherCheck`, and the `nomo check` command. Tests: `cmd_check_test.go`, `cmd_check_cmd_test.go`, `cmd_check_explain_test.go`.
+- `internal/cli/cmd_check.go`: `runCheck` (the shared entry point for `check` and `plan`), `gatherCheck`, and the `nomo check` command. Tests: `cmd_check_test.go`, `cmd_check_cmd_test.go`, `cmd_check_explain_test.go`, `cmd_check_consent_test.go`.
 - Deleted: `internal/selector/stub.go`, `internal/selector/stub_test.go`, `internal/cli/stub_check.go`.
 
 ### Before you start
@@ -55,6 +56,7 @@ You need these ideas. Each task repeats the parts it uses.
   - **widening:** on an endpoint direction that is already default-deny, the candidate's allows apply at once (consent `widening`, CNP-011);
   - **l7-bypass:** a candidate allow that is L4-only, DNS `matchPattern: "*"`, or L3-only switches off an enforcing policy's L7 rules (HTTP, DNS names, Kafka) on the same port for the same peers (consent `l7-bypass`, CNP-009).
 - **Flip.** An endpoint direction whose default-deny state differs before and after the change. A first policy flips the endpoints it selects from allow-all to default-deny (CNP-001, consent `unshadowed`). Only primaries flip. To see what a candidate will flip when it is promoted, check the policy as a resource: run `check` on the raw CNP file before `wrap --as candidate`, which is the workflow design §7 describes.
+- **Consents.** `check` reports; `plan` consents. A finding's `consent` (from the M0.01-T13 catalogue) names the `plan --accept` value that clears it. `check` has no `--accept`, so every finding it returns has `consented: false`. The "cannot evaluate" findings EVAL-001 to EVAL-004 take the consent `inconclusive` (design §16.3 item 4): `plan --accept inconclusive` may write a plan although the result exits 3. `check` still exits 3 for them, and T18 makes its table and help say which findings that consent clears. A nomothetes-info with another schema is not one of them: it is CLI/operator skew outside N and N−1, an environment error (exit 4) that no consent clears (design §10 and §16.3 item 4).
 
 ### Verified Cilium behaviour this plan mirrors
 
@@ -98,19 +100,21 @@ No M0.01 signature changes. These are new and other work packages may rely on th
   - Findings name the policy document: `Observed.File`, `Line`, `Kind` (ManagedPolicy, ClusterManagedPolicy, or the raw Cilium kind), `Namespace` and `Name` of the MP, CMP or raw object, never the child name. `Detail` holds the counts.
   - Besides `selector.Analyze`'s codes it emits SPEC-001 (document does not parse), SPEC-003 (renderer refuses), CNP-013 and CNP-014 (removed or deprecated L7 types), EVAL-001, EVAL-002 and EVAL-004.
   - When any finding is inconclusive, it evaluates no endpoint: `Flips`, `Widening` and `L7Bypass` are empty.
-  - It reads a nomothetes-info whose JSON has fields this `nomo` does not know, as a newer operator writes it (design §10), and evaluates as if those fields were absent. Another schema is EVAL-004 (T17).
+  - It applies no consent: every finding has `Consented: false`. Every inconclusive finding it returns is EVAL-001 to EVAL-004, which `findings.ConsentInconclusive` clears (design §16.3 item 4). So `findings.Cleared(findings.ApplyConsents(fs, []findings.Consent{findings.ConsentInconclusive}), failOn)` is true for every cannot-evaluate result, and `findings.ExitCode` of that result is still 3 (T13's `TestRunCheckCannotEvaluate`).
+  - It reads a nomothetes-info whose JSON has fields this `nomo` does not know, as a newer operator writes it (design §10 and §16.3 item 6), and evaluates as if those fields were absent. Another schema is CLI/operator skew outside N and N−1: `runCheck` returns an environment error (exit 4), not a finding, so no consent clears it (design §10 and §16.3 item 4). Any other nomothetes-info that `nomoinfo.FromConfigMap` cannot read (bad JSON, no `info.json` key, a known field of the wrong type) is an environment error too (T13, T17). EVAL-004 means only nomothetes-info not found or stale, or unknown Cilium configuration.
   - An MP or CMP that is not yet in the cluster renders with no uid, so its candidate name in `Widening` and `L7Bypass` is provisional.
   - An MP or raw CNP without `metadata.namespace`, a document without `metadata.name`, or a CMP with `metadata.namespace` is an `exitcode.Usagef` error (exit 2). CiliumEndpoints that are not served or forbidden are EVAL-002; a tiered kind that is served but forbidden is EVAL-001. Other read errors are environment errors (exit 4).
 - `CheckResult` envelope items (`kind: "CheckResult"`, `evidence: "estimate"`, `dataPath: "apiserver"`): `{"type": "flip"|"widening"|"l7-bypass"|"selector", "direction", "before", "after", "port", "protocol", "identity", "matched", "rule", "observed": {"namespace", "endpoint", "candidate", "policy", "requirements": [{"requirement", "met"}]}}`. Every endpoint, policy and candidate name and every requirement string sits under `observed`.
+- `CheckResult` findings are the M0.01 `findings.Finding` JSON. EVAL-001 to EVAL-004 read `"consent":"inconclusive","consented":false`, and `complete` is false whenever one is present. The table adds `Cannot evaluate, plan --accept inconclusive clears: <codes>` after the item counts, and `Cannot evaluate, no consent clears: <codes>` for any other inconclusive code (T18). The exit code is `findings.ExitCode` of the unconsented findings: 3 for a cannot-evaluate result.
 
 ### Notes for other work packages
 
-- **M0.01 (foundation):** T19's `FromConfigMap` must ignore unknown fields and still require schema `nomothetes.io/info/v1` (index open question 5). Its "unknown field" reject case becomes an accept case. Without this, `check` and `plan` return EVAL-004 against any operator one release ahead, and T17 fails. T21's `hash.go` comment must not say a candidate name is independent of the owner uid. The candidate's `spec.log.value` is `nmt:c:<uid8>` and is part of the hashed content, so a new uid gives a new name. T13 renders with the live uid for that reason, and needs no code change.
+- **M0.01 (foundation):** landed, nothing left to do. T19's `FromConfigMap` ignores unknown fields and still requires schema `nomothetes.io/info/v1` (design §16.3 item 6). Without this, `check` and `plan` would fail with exit 4 against any operator one release ahead, and T17 would fail. M0.01's EVAL-004 explain text (T13) and `FromConfigMap` comment (T19) say that another schema is an environment error (exit 4), not EVAL-004; T13 here implements that, so M0.01 needs no code change for it. T21's `hash.go` comment no longer says a candidate name is independent of the owner uid: the candidate's `spec.log.value` is `nmt:c:<uid8>` and is part of the hashed content, so a new uid gives a new name. T13 renders with the live uid for that reason. T13's catalogue gives EVAL-001 to EVAL-004 `ConsentInconclusive` (design §16.3 item 4); this plan needs no code change for that, and its T13 test and T18 pin what `check` and `plan` rely on.
 - **M0.02 (render):** the T13 tests rely on the render contract: embedded finalizers are `InvalidSpec`; the candidate is named `CandidateName(base, RenderedHash)`; children keep the embedded `endpointSelector` unchanged. If `Render` refuses Kafka on Cilium 1.20, `check` reports SPEC-003 instead of CNP-013, and the T13 test accepts either.
-- **M0.04 (chart and publisher):** `nomothetes-view` must grant `list` on `ciliumendpoints`, `ciliumnetworkpolicies`, `ciliumclusterwidenetworkpolicies` (cilium.io), `networkpolicies` (networking.k8s.io), `get` on ManagedPolicy and ClusterManagedPolicy, and `list` on `adminnetworkpolicies`, `baselineadminnetworkpolicies` and `clusternetworkpolicies` (policy.networking.k8s.io, every version). Without `list` on CiliumEndpoints `check` returns EVAL-002; without the last three it returns EVAL-001 on clusters that serve them. Discovery needs no grant: the built-in `system:discovery` role covers every authenticated user. The publisher must copy `enable-policy` and `enable-non-default-deny-policies` into nomothetes-info; if either is empty, `check` returns EVAL-004. If the owner puts the `FromConfigMap` change into T9's `refactor(contract)` commit instead of M0.01-T19, M0.06-T17 waits for M0.04-T9.
-- **M0.07 (plan):** `plan` calls `runCheck`. Lint and `runCheck` can both report SPEC-001, SPEC-003, CNP-008, CNP-013 and CNP-014; drop duplicates by code, file, line and observed object. `runCheck` can return a usage error (exit 2).
-- **M0.08 (plugin):** document the `CheckResult` items in `cli-json.md`. Their `observed` strings come from workloads (endpoint names) or policy authors (names, label keys and values).
-- **M0.09 (kind e2e):** add a test that an L3-only candidate allow does or does not bypass an enforcing HTTP rule on 1.18 and 1.20, so T11's conservative choice can be confirmed or narrowed.
+- **M0.04 (chart and publisher):** `nomothetes-view` must grant `list` on `ciliumendpoints`, `ciliumnetworkpolicies`, `ciliumclusterwidenetworkpolicies` (cilium.io), `networkpolicies` (networking.k8s.io), `get` on ManagedPolicy and ClusterManagedPolicy, and `list` on `adminnetworkpolicies`, `baselineadminnetworkpolicies` and `clusternetworkpolicies` (policy.networking.k8s.io, every version). Without `list` on CiliumEndpoints `check` returns EVAL-002; without the last three it returns EVAL-001 on clusters that serve them. Discovery needs no grant: the built-in `system:discovery` role covers every authenticated user. The publisher must copy `enable-policy` and `enable-non-default-deny-policies` into nomothetes-info; if either is empty, `check` returns EVAL-004. The `FromConfigMap` change is in M0.01-T19, so T17 does not wait for M0.04-T9.
+- **M0.07 (plan):** `plan` calls `runCheck`. Lint and `runCheck` can both report SPEC-001, SPEC-003, CNP-008, CNP-013 and CNP-014; drop duplicates by code, file, line and observed object. `runCheck` can return a usage error (exit 2). `runCheck` applies no consent: `plan` applies `--accept` (and `apply` the plan's consents) with `findings.ApplyConsents`, and writes a plan file when `findings.Cleared` holds (design §16.3 item 4). Every inconclusive finding `runCheck` returns takes `ConsentInconclusive`, so `--accept inconclusive` covers a cluster `check` cannot evaluate; VER-001 and WAVE-002 come from M0.05 and M0.07 and no consent clears them. `check`'s own exit code stays 3 (T18). A nomothetes-info with another schema (CLI/operator skew outside N and N−1) makes `runCheck` return an environment error, not a finding, so `plan` exits 4 and writes no plan whatever `--accept` says (design §10 and §16.3 item 4).
+- **M0.08 (plugin):** document the `CheckResult` items in `cli-json.md`. Their `observed` strings come from workloads (endpoint names) or policy authors (names, label keys and values). Document also that a finding's `consent` names the `plan --accept` value that clears it, that EVAL-001 to EVAL-004 read `consent: inconclusive` while `check` still exits 3, and the table line `Cannot evaluate, plan --accept inconclusive clears: <codes>` (T18). The skill should not suggest `--accept inconclusive` without telling the human that nothing was evaluated.
+- **M0.09 (kind e2e):** add a test that an L3-only candidate allow does or does not bypass an enforcing HTTP rule on Cilium 1.18 and 1.20, so T11's conservative choice can be confirmed or narrowed. The Cilium 1.18 run is the floor profile (Kubernetes 1.33, Cilium 1.18.17, design §16.3 item 1). M0.09 also owns the manual DGX Spark floor run (single-node k3s v1.33.13+k3s2, Cilium 1.18.17, arm64; it never gates CI). `nomo check` only reads, so it is safe to include in that run.
 
 ### Known limits
 
@@ -131,10 +135,12 @@ No M0.01 signature changes. These are new and other work packages may rely on th
 - Each commit step runs `make lint`. It must end with `0 issues.`
 - Every commit message ends with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Every task in this plan was replayed on a copy of the M0.01 tree with M0.02's real renderer: each test failed as the plan says, then passed, `go vet` was clean, `gofmt -l` printed nothing and golangci-lint v2.15.0 reported `0 issues.` T17 was replayed on the tree after T15, with M0.01-T19's amended `FromConfigMap` (`json.Unmarshal`, schema still required); every `TestRunCheck*` test passed. Against the old strict decoder, T17's test fails with the message T17 quotes.
+- On 2026-12-03 the whole plan, T18 included, was replayed again on the M0.01 tree patched for design §16.3 (bound consents, `ConsentInconclusive`, `Cleared`, the 1.33 floor) plus M0.02's renderer. `go build ./...`, `go vet` (with and without `-tags envtest`), `gofmt -l`, `make lint` (`0 issues.`) and `go test ./...` passed. T18's Step 2 failure, T17's strict-decoder failure and the mutations named in T18 were rerun, and their quoted output is from that run.
+- Later on 2026-12-03, after the owner decided that another nomothetes-info schema is exit 4, T13's `checkReadInfo` and `TestRunCheckEnvironmentErrors` and T17's `TestRunCheckInfoSkew` were changed together and replayed on that tree with M0.01's text-only patch of the same day. `go build ./...`, `go vet` (with and without `-tags envtest`), `gofmt -l`, `make lint` (`0 issues.`) and `go test ./...` passed. T17's strict-decoder failure was rerun and its quoted output is from that run, as are the two failures T17 names for an old `checkReadInfo` and for a `FromConfigMap` without its schema check.
 
 ## Tasks
 
-Run the tasks in document order: T1 to T15, then T17, then T16. T17 was added after the plan was numbered, so it sits before the final verification.
+Run the tasks in document order: T1 to T15, then T17, then T18, then T16. T17 and T18 were added after the plan was numbered, so they sit before the final verification.
 
 ### M0.06-T1: Identity labels and selector keys
 
@@ -1294,7 +1300,7 @@ DESIGN DEVIATION: design §6 says `check` computes default-deny "counting every 
 | cilium-config key | Absent | Effect |
 |---|---|---|
 | `enable-policy` | EVAL-004 (Helm always writes it) | `default`: evaluate. `always` or `never`: EVAL-003, because default-deny then ignores policies. Anything else: EVAL-004. |
-| `enable-non-default-deny-policies` | EVAL-004 (Helm always writes it) | `false`: every rule is default-deny whatever `enableDefaultDeny` says (T6), and a candidate would enforce (CNP-012, T9). |
+| `enable-non-default-deny-policies` | EVAL-004 (Helm always writes it) | `false`: every rule is default-deny whatever `enableDefaultDeny` says (T6), and a candidate would enforce (CNP-012, T9), so the operator writes no candidate and deletes an existing one (`ShadowUnsafe`, design §16.3 item 8). |
 | `policy-default-local-cluster` | false on 1.18; true on 1.19, 1.20 and an unknown minor | Adds the local cluster to peer selectors (T3). |
 | `cluster-name` | `default` | The cluster value above. |
 | `enable-k8s-networkpolicy` | true (agent and Helm default) | `false`: NetworkPolicies are ignored (T7). |
@@ -2864,7 +2870,7 @@ How it works:
 1. Parse each child in `in.Add`. A child the agent would refuse gives SPEC-002 ("Cilium would refuse this policy: ...") and is skipped.
 2. Static findings, computed without endpoints: CNP-003 for a CNP in a protected namespace, or a CCNP whose selector does not exclude every protected namespace (a requirement on `io.kubernetes.pod.namespace`, or on the `kubernetes.io/metadata.name` namespace label, must rule it out); CNP-012 for every candidate while `enable-non-default-deny-policies` is off.
 3. With `TieredPoliciesPresent`, add EVAL-001 and stop (design §6).
-4. **Before** evaluates `in.Live`. **After** evaluates `in.Live` minus `in.Replace` (matched by kind, namespace and name) plus the primaries in `in.Add`. Candidates never count toward default-deny (M0.01-T23 contract): Nomothetes renders them non-enforcing, and CNP-012 covers the case where Cilium would enforce them anyway.
+4. **Before** evaluates `in.Live`. **After** evaluates `in.Live` minus `in.Replace` (matched by kind, namespace and name) plus the primaries in `in.Add`. Candidates never count toward default-deny (M0.01-T23 contract): Nomothetes renders them non-enforcing, and CNP-012 covers the case where Cilium would enforce them anyway. In that case the operator writes no candidate and deletes an existing one (`ShadowUnsafe`, design §16.3 item 8), so the candidate's allows never apply either.
 5. **Flips** are the endpoint directions whose state differs. Each primary that turns endpoint directions default-deny gets one CNP-001 with the counts; CNP-007 when it does so only through deny rules; and CNP-002 when an egress flip leaves the endpoint with no DNS allow. Flips back to allow-all (a removal) get no finding: the classifier labels them (M0.05).
 
 **DNS allow (CNP-002).** An enforcing policy (after the change, live candidates excluded) must give the endpoint an egress allow that reaches kube-dns on UDP 53 (or `ANY`, or every port), or an L3-only allow that reaches kube-dns. kube-dns endpoints are the CEPs labelled `k8s:k8s-app=kube-dns`. Peers that `check` cannot rule out (every peer, external peers) count as reaching DNS, and so does any peer when the cluster has no kube-dns endpoint. A named port counts only when its name contains `dns`.
@@ -3263,7 +3269,7 @@ func Analyze(in AnalyzeInput) (*Analysis, error) {
 	out.Findings = append(out.Findings, protectedFindings(changes, in.ProtectedNamespaces)...)
 	if !in.Config.NonDefaultDenyPolicies {
 		for _, c := range cands {
-			out.Findings = append(out.Findings, finding(findings.CNP012, c.child.Object, "enable-non-default-deny-policies is not true, so this candidate would enforce"))
+			out.Findings = append(out.Findings, finding(findings.CNP012, c.child.Object, "enable-non-default-deny-policies is not true, so this candidate would enforce; the operator does not write it and deletes an existing one (ShadowUnsafe)"))
 		}
 	}
 	if in.TieredPoliciesPresent {
@@ -4182,7 +4188,7 @@ Expected: `gofmt -l` prints nothing, and `make lint` ends with `0 issues.`
 
 `runCheck` is the shared entry point that `check` (T14) and `plan` (M0.07) call. It only reads, with the caller's read-only credential:
 
-1. **nomothetes-info** from `a.OperatorNamespace`. Not found, malformed (another schema included) or stale (older than `nomoinfo.MaxAge`) is EVAL-004. Fields that a newer operator added are not malformed: `nomoinfo.FromConfigMap` ignores them (design §10, N and N−1 skew), and T17 pins this. Any other read error, such as a missing `nomothetes-view-info` binding, is an environment error (exit 4). With Info present, `selector.ConfigFromInfo` adds EVAL-003 or EVAL-004, and `disable-endpoint-crd: true` adds EVAL-002.
+1. **nomothetes-info** from `a.OperatorNamespace`. Not found, or stale (older than `nomoinfo.MaxAge`), is EVAL-004. A ConfigMap that `nomoinfo.FromConfigMap` cannot read is an environment error (exit 4), never EVAL-004 (owner decision of 2026-12-03). Another schema is CLI/operator skew outside N and N−1, which design §10 makes exit 4 and which no consent clears (design §16.3 item 4). Bad JSON, a missing `info.json` key or a known field of the wrong type is a fault to fix, not a gap in what `check` can see. Because `runCheck` returns an error and no finding, `plan` (M0.07) has nothing that `--accept inconclusive` could clear. Fields that a newer operator added are not an error: `FromConfigMap` ignores them (design §10 and §16.3 item 6, N and N−1 skew), and T17 pins both rules. Any other read error, such as a missing `nomothetes-view-info` binding, is an environment error (exit 4) too. With Info present, `selector.ConfigFromInfo` adds EVAL-003 or EVAL-004, and `disable-endpoint-crd: true` adds EVAL-002.
 2. **Policies:** every CNP and CCNP through the dynamic client, every NetworkPolicy through the typed client (converted to unstructured with its kind set). A Cilium kind that is not served is an environment error: `check` needs Cilium.
 3. **CiliumEndpoints**, sorted by namespace and name. Not served or forbidden is EVAL-002 (the catalogue: "disabled or unreadable"). Endpoints without an identity are skipped (T4).
 4. **Tiered policies** (design §6: "reads discovery"): discovery lists the served versions of `policy.networking.k8s.io`, and each served AdminNetworkPolicy, BaselineAdminNetworkPolicy or ClusterNetworkPolicy resource gets one list with `limit=1`, at whatever version discovery reports. A kind that is not served is skipped. Any object sets `TieredPoliciesPresent` (EVAL-001 in `Analyze`). A served kind that cannot be listed, or a group version discovery cannot read, is EVAL-001 directly, because `check` cannot rule tiered policies out. Using discovery, not fixed versions, means a kind served at a version `check` has never seen still counts.
@@ -4196,7 +4202,7 @@ DESIGN DEVIATION (addition): design §6 does not say what FILE may hold. `check`
 
 All code lives in `cmd_check.go`, the file M0.01 assigned to this work package, and every identifier starts with `check` so it cannot collide with M0.07's files in the same package. The command itself stays a stub until T14.
 
-Test design: every test runs against fake clients. `checkFixture` builds a `Kube` from a fake clientset (nomothetes-info, NetworkPolicies, and the discovery entries in `discovery`), a fake dynamic client (CEPs, CNPs, CCNPs, tiered objects) and a fake controller-runtime client (live MPs). The standard fixture serves ClusterNetworkPolicy with no objects, so every test also proves that a served but empty tiered kind does not refuse. The `errors` map makes a list call fail, to simulate a kind that is not served (NotFound) or not readable (Forbidden). `TestRunCheckCannotEvaluate` is the table of every "cannot evaluate" case; each must produce exactly one inconclusive finding, no flips and exit 3. T17 adds `TestRunCheckInfoSkew` for a nomothetes-info written by a newer operator or with another schema. `TestRunCheckUsageErrors` covers every document that must be a usage error.
+Test design: every test runs against fake clients. `checkFixture` builds a `Kube` from a fake clientset (nomothetes-info, NetworkPolicies, and the discovery entries in `discovery`), a fake dynamic client (CEPs, CNPs, CCNPs, tiered objects) and a fake controller-runtime client (live MPs). The standard fixture serves ClusterNetworkPolicy with no objects, so every test also proves that a served but empty tiered kind does not refuse. The `errors` map makes a list call fail, to simulate a kind that is not served (NotFound) or not readable (Forbidden). `TestRunCheckCannotEvaluate` is the table of every "cannot evaluate" case; each must produce exactly one inconclusive finding, no flips and exit 3. Each must also be what `plan --accept inconclusive` clears (design §16.3 item 4): unconsented here, `findings.Cleared` once `findings.ApplyConsents` gives it `ConsentInconclusive`, and still exit 3. A new cannot-evaluate case added to the table is checked the same way. `TestRunCheckEnvironmentErrors` covers every read that must fail with an environment error (exit 4), not a finding: a Cilium kind not served, list calls that fail or are forbidden, and a nomothetes-info that `FromConfigMap` cannot read (not JSON, or another schema). T17 adds `TestRunCheckInfoSkew` for a nomothetes-info written by a newer operator or with another schema. `TestRunCheckUsageErrors` covers every document that must be a usage error.
 
 **Files:**
 - Modify: `internal/cli/cmd_check.go`
@@ -4484,22 +4490,45 @@ func TestRunCheckCannotEvaluate(t *testing.T) {
 		if len(an.Flips) != 0 || findings.ExitCode(an.Findings, findings.FailOnBlocking) != 3 {
 			t.Errorf("%s: flips %+v; must evaluate nothing and exit 3", c.name, an.Flips)
 		}
+		// runCheck applies no consent. plan applies --accept (M0.07): the
+		// consent inconclusive must clear every cannot-evaluate result, which
+		// still exits 3 (design §16.3 item 4).
+		accepted := findings.ApplyConsents(an.Findings, []findings.Consent{findings.ConsentInconclusive})
+		if an.Findings[0].Consented || findings.Cleared(an.Findings, findings.FailOnBlocking) ||
+			!findings.Cleared(accepted, findings.FailOnBlocking) || findings.ExitCode(accepted, findings.FailOnBlocking) != 3 {
+			t.Errorf("%s: %s must be unconsented here, cleared by --accept inconclusive, and still exit 3", c.name, c.want)
+		}
 	}
 }
 
 func TestRunCheckEnvironmentErrors(t *testing.T) {
-	cases := map[string]map[string]error{
-		"Cilium not installed":      {"ciliumnetworkpolicies": apierrors.NewNotFound(schema.GroupResource{Resource: "ciliumnetworkpolicies"}, "")},
-		"endpoints list fails":      {"ciliumendpoints": apierrors.NewServiceUnavailable("apiserver is shutting down")},
-		"tiered kind list fails":    {"clusternetworkpolicies": apierrors.NewServiceUnavailable("apiserver is shutting down")},
-		"policies forbidden to see": {"ciliumclusterwidenetworkpolicies": apierrors.NewForbidden(schema.GroupResource{Resource: "ciliumclusterwidenetworkpolicies"}, "", nil)},
+	listFails := func(resource string, err error) func(*checkFixture) {
+		return func(f *checkFixture) { f.errors = map[string]error{resource: err} }
 	}
-	for name, errs := range cases {
+	// A nomothetes-info that FromConfigMap cannot read is not EVAL-004:
+	// another schema is CLI/operator skew outside N and N-1 (design §10),
+	// which no consent clears (design §16.3 item 4). T17 pins the schema case.
+	infoReads := func(raw string) func(*checkFixture) {
+		return func(f *checkFixture) {
+			cm := checkInfoCM(t, checkInfo(nil))
+			cm.Data[nomoinfo.DataKey] = raw
+			f.core = []runtime.Object{cm}
+		}
+	}
+	cases := map[string]func(*checkFixture){
+		"Cilium not installed":               listFails("ciliumnetworkpolicies", apierrors.NewNotFound(schema.GroupResource{Resource: "ciliumnetworkpolicies"}, "")),
+		"endpoints list fails":               listFails("ciliumendpoints", apierrors.NewServiceUnavailable("apiserver is shutting down")),
+		"tiered kind list fails":             listFails("clusternetworkpolicies", apierrors.NewServiceUnavailable("apiserver is shutting down")),
+		"policies forbidden to see":          listFails("ciliumclusterwidenetworkpolicies", apierrors.NewForbidden(schema.GroupResource{Resource: "ciliumclusterwidenetworkpolicies"}, "", nil)),
+		"nomothetes-info is not JSON":        infoReads("{"),
+		"nomothetes-info has another schema": infoReads(`{"schema":"nomothetes.io/info/v2"}`),
+	}
+	for name, edit := range cases {
 		f := standardFixture(t)
-		f.errors = errs
+		edit(&f)
 		docs, _ := checkDocs(t, apiIngressMP)
-		if _, err := runCheck(context.Background(), testCheckApp(), f.kube(t), docs); err == nil {
-			t.Errorf("%s: runCheck must fail", name)
+		if _, err := runCheck(context.Background(), testCheckApp(), f.kube(t), docs); err == nil || exitcode.Code(err) != exitcode.Environment {
+			t.Errorf("%s: runCheck must fail with an environment error (exit 4), got %v", name, err)
 		}
 	}
 }
@@ -4821,7 +4850,16 @@ type checkResult struct {
 // EVAL-004 when the cluster cannot be evaluated. A document that is neither an
 // MP, a CMP nor a raw cilium.io/v2 CNP or CCNP is skipped. An MP or raw CNP
 // without metadata.namespace, a document without metadata.name, or a CMP with
-// metadata.namespace is a usage error.
+// metadata.namespace is a usage error. A nomothetes-info that
+// nomoinfo.FromConfigMap cannot read, another schema included, is an
+// environment error (exit 4) that no consent clears (design §10 and §16.3
+// item 4).
+//
+// runCheck applies no consent: every finding it returns has Consented false.
+// plan applies --accept with findings.ApplyConsents and writes a plan file
+// when findings.Cleared holds. Every inconclusive finding runCheck returns is
+// EVAL-001 to EVAL-004, which findings.ConsentInconclusive clears (design
+// §16.3 item 4); a cleared result still exits 3.
 func runCheck(ctx context.Context, a *App, k *Kube, docs []manifest.Document) (*selector.Analysis, error) {
 	res, err := gatherCheck(ctx, a, k, docs)
 	if err != nil {
@@ -4898,9 +4936,15 @@ func gatherCheck(ctx context.Context, a *App, k *Kube, docs []manifest.Document)
 	return res, nil
 }
 
-// checkReadInfo reads nomothetes-info. A missing, malformed or stale
-// ConfigMap is EVAL-004 and returns no Info. Any other read error (for
-// example a missing nomothetes-view-info binding) is an environment error.
+// checkReadInfo reads nomothetes-info. A missing or stale ConfigMap is
+// EVAL-004 and returns no Info. A ConfigMap that nomoinfo.FromConfigMap
+// cannot read is an environment error (exit 4), never EVAL-004: another
+// schema is CLI/operator skew outside N and N-1 (design §10), which no
+// consent clears (design §16.3 item 4), and bad JSON is a fault to fix, not
+// a gap in what check can see. Returning an error, not a finding, means plan
+// has nothing that --accept inconclusive could clear. Any other read error
+// (for example a missing nomothetes-view-info binding) is an environment
+// error too.
 func checkReadInfo(ctx context.Context, a *App, k *Kube) (*nomoinfo.Info, []findings.Finding, error) {
 	eval004 := func(detail string) []findings.Finding {
 		return []findings.Finding{findings.New(findings.EVAL004, findings.Observed{Namespace: a.OperatorNamespace, Name: nomoinfo.Name, Detail: detail})}
@@ -4914,7 +4958,7 @@ func checkReadInfo(ctx context.Context, a *App, k *Kube) (*nomoinfo.Info, []find
 	}
 	info, err := nomoinfo.FromConfigMap(cm)
 	if err != nil {
-		return nil, eval004(err.Error()), nil
+		return nil, nil, fmt.Errorf("read ConfigMap %s/%s: %w (CLI/operator skew beyond N and N-1 is unsupported; no consent clears this)", a.OperatorNamespace, nomoinfo.Name, err)
 	}
 	if info.Stale(a.Now()) {
 		return nil, eval004("last updated " + info.UpdatedAt.UTC().Format(time.RFC3339) + "; the operator may be down"), nil
@@ -5284,7 +5328,7 @@ Expected: `gofmt -l` prints nothing, and `make lint` ends with `0 issues.`
 
 ### M0.06-T14: The `nomo check` command
 
-`nomo check FILE... --context C` prints a `CheckResult` envelope with the evidence label `estimate` and the data path `apiserver`. Items are `flip`, `widening` and `l7-bypass` entries; every endpoint and candidate name sits under `observed` (design §6, JSON contract). `Complete` is false when any finding is inconclusive. The exit code comes from the findings (M0.01-T13): 1 for an unconsented blocking finding (there is no `--accept` on `check`; consents belong to `plan`), 3 for inconclusive, otherwise 0. `--estimate` and `--window` belong to milestone M5: they are registered, so `--help` shows them, and fail with a usage error (exit 2) that names the milestone.
+`nomo check FILE... --context C` prints a `CheckResult` envelope with the evidence label `estimate` and the data path `apiserver`. Items are `flip`, `widening` and `l7-bypass` entries; every endpoint and candidate name sits under `observed` (design §6, JSON contract). `Complete` is false when any finding is inconclusive. The exit code comes from the findings (M0.01-T13): 1 for an unconsented blocking finding (there is no `--accept` on `check`; consents belong to `plan`), 3 for inconclusive, otherwise 0. `check` applies no consent, so a cannot-evaluate result exits 3 even though `plan --accept inconclusive` can clear it (design §16.3 item 4); T18 makes the table and help say so. `--estimate` and `--window` belong to milestone M5: they are registered, so `--help` shows them, and fail with a usage error (exit 2) that names the milestone.
 
 The M0.01 root test lists every stub command and expects exit 4 from each. `check` is no longer a stub, so it leaves that list.
 
@@ -6039,15 +6083,15 @@ Expected: `gofmt -l` prints nothing, and `make lint` ends with `0 issues.`
 
 Do this task after T15 and before T16.
 
-Design §10 supports a `nomo` one release behind the operator (N and N−1). A newer operator adds fields to nomothetes-info: M0.04-T9 adds `queryApiExposure`, and M1 adds recorder fields. If `nomoinfo.FromConfigMap` rejected unknown fields, `check` would return EVAL-004 on every cluster whose operator is one release ahead. So would `plan` (M0.07), because it calls `runCheck`. Index open question 5 relaxes `FromConfigMap`: it ignores unknown fields and still requires schema `nomothetes.io/info/v1`. That change belongs to M0.01-T19, or to M0.04-T9's `refactor(contract)` commit if the owner puts it there. It does not belong to this plan. This task pins the behaviour at the point where `check` depends on it.
+Design §10 supports a `nomo` one release behind the operator (N and N−1). A newer operator adds fields to nomothetes-info: M0.04-T9 adds `queryApiExposure`, and M1 adds recorder fields. If `nomoinfo.FromConfigMap` rejected unknown fields, `check` would fail with exit 4 on every cluster whose operator is one release ahead. So would `plan` (M0.07), because it calls `runCheck`. Design §16.3 item 6 settles this: `nomo` ignores unknown fields in nomothetes-info. M0.01-T19 makes `FromConfigMap` ignore them while still requiring schema `nomothetes.io/info/v1`. That change does not belong to this plan. This task pins the behaviour at the point where `check` depends on it.
 
-This task writes no production code. `checkReadInfo` (T13) maps any `FromConfigMap` error to EVAL-004 and passes a decoded Info on unchanged, so `cmd_check.go` needs no change once `FromConfigMap` is relaxed.
+This task writes no production code. `checkReadInfo` (T13) returns any `FromConfigMap` error as an environment error (exit 4) and passes a decoded Info on unchanged, so `cmd_check.go` needs no change once `FromConfigMap` is relaxed.
 
 Test design: one table with two rows, run through `runCheck` against the standard fixture and the first-policy MP from T13.
 - Row 1 appends a field that no plan defines (`addedByANewerOperator`) to the JSON the operator writes. The name stays unknown after M0.04-T9 and M1 add their fields, so the row keeps its meaning. `check` must evaluate as if the field were absent: one CNP-001 flip and exit 1, exactly what `TestRunCheckFirstPolicy` expects with no extra field.
-- Row 2 changes only the schema string to `nomothetes.io/info/v2`. `check` must still refuse: EVAL-004 naming the schema, no flips and exit 3. This row stops the relaxation from also dropping the schema check.
+- Row 2 changes only the schema string to `nomothetes.io/info/v2`. `runCheck` must fail with an environment error (exit 4) that names the schema, and return no findings. This row stops the relaxation from also dropping the schema check, and stops another schema from becoming a finding again.
 
-Note for the owner: design §10 says skew outside N and N−1 exits 4. Row 2 pins T13's existing rule instead: an unreadable nomothetes-info, another schema included, is EVAL-004 (exit 3). Both refuse. If the owner wants exit 4 for another schema, change `checkReadInfo` and row 2 together.
+Decided by the owner on 2026-12-03 (design §10 and §16.3 item 4): a nomothetes-info with another schema is CLI/operator skew outside N and N−1. It is an environment error (exit 4) and no consent clears it, `--accept inconclusive` included. EVAL-004 keeps only a nomothetes-info that is not found or stale, and unknown Cilium configuration. Row 2 pins this where `plan` depends on it: `runCheck` returns an error, not a finding, so `plan` (M0.07) never sees a finding that `--accept inconclusive` could clear. T13's `checkReadInfo` and this row were written together for that decision; do not change one without the other.
 
 **Files:**
 - Modify: `internal/cli/cmd_check_test.go`
@@ -6058,21 +6102,22 @@ Note for the owner: design §10 says skew outside N and N−1 exits 4. Row 2 pin
 // TestRunCheckInfoSkew pins design §10's N and N−1 skew support where check
 // depends on it. A newer operator adds fields to nomothetes-info (M0.04 adds
 // queryApiExposure, M1 adds recorder fields). This nomo must ignore them and
-// evaluate. Another schema stays unreadable, so check refuses with EVAL-004.
+// evaluate. Another schema is skew outside N and N−1: an environment error
+// (exit 4), not a finding, so no consent can clear it (design §16.3 item 4).
 func TestRunCheckInfoSkew(t *testing.T) {
 	v1 := checkInfoCM(t, checkInfo(nil)).Data[nomoinfo.DataKey]
 	cases := []struct {
 		name   string
 		raw    string
-		want   []findings.Code
-		detail string
+		want   []findings.Code // nil: runCheck must return an environment error
 		flips  int
 		exit   int
+		errHas string
 	}{
 		{"a field from a newer operator", strings.TrimSuffix(v1, "}") + `,"addedByANewerOperator":{"enabled":true}}`,
-			[]findings.Code{findings.CNP001}, "", 1, 1},
+			[]findings.Code{findings.CNP001}, 1, 1, ""},
 		{"another schema", strings.Replace(v1, nomoinfo.Schema, "nomothetes.io/info/v2", 1),
-			[]findings.Code{findings.EVAL004}, `"nomothetes.io/info/v2"`, 0, 3},
+			nil, 0, exitcode.Environment, `"nomothetes.io/info/v2"`},
 	}
 	for _, c := range cases {
 		f := standardFixture(t)
@@ -6081,6 +6126,14 @@ func TestRunCheckInfoSkew(t *testing.T) {
 		f.core = []runtime.Object{cm}
 		docs, _ := checkDocs(t, apiIngressMP)
 		an, err := runCheck(context.Background(), testCheckApp(), f.kube(t), docs)
+		if c.want == nil {
+			if err == nil {
+				t.Errorf("%s: findings = %v; want an environment error (exit 4) that no consent clears", c.name, checkCodes(an.Findings))
+			} else if exitcode.Code(err) != c.exit || !strings.Contains(err.Error(), c.errHas) {
+				t.Errorf("%s: error %q exits %d; want exit %d and %s", c.name, err, exitcode.Code(err), c.exit, c.errHas)
+			}
+			continue
+		}
 		if err != nil {
 			t.Errorf("%s: %v", c.name, err)
 			continue
@@ -6088,9 +6141,6 @@ func TestRunCheckInfoSkew(t *testing.T) {
 		if got := checkCodes(an.Findings); !slices.Equal(got, c.want) {
 			t.Errorf("%s: findings = %v, want %v; findings: %+v", c.name, got, c.want, an.Findings)
 			continue
-		}
-		if c.detail != "" && !strings.Contains(an.Findings[0].Observed.Detail, c.detail) {
-			t.Errorf("%s: detail %q lacks %q", c.name, an.Findings[0].Observed.Detail, c.detail)
 		}
 		if len(an.Flips) != c.flips || findings.ExitCode(an.Findings, findings.FailOnBlocking) != c.exit {
 			t.Errorf("%s: flips = %+v, want %d; exit must be %d", c.name, an.Flips, c.flips, c.exit)
@@ -6105,17 +6155,20 @@ func TestRunCheckInfoSkew(t *testing.T) {
 go test ./internal/cli/ -run TestRunCheckInfoSkew -v
 ```
 
-Expected: `--- PASS: TestRunCheckInfoSkew` and `ok  	github.com/nomothetes/nomothetes/internal/cli`. The test passes as soon as it is written, because the code it checks belongs to M0.01. That is the expected result here, not a sign of a weak test. The replay also ran it against the strict decoder, where it failed like this:
+Expected: `--- PASS: TestRunCheckInfoSkew` and `ok  	github.com/nomothetes/nomothetes/internal/cli`. The test passes as soon as it is written, because the code it checks belongs to M0.01-T19 and to T13 of this plan. That is the expected result here, not a sign of a weak test. The replay also ran it against a strict decoder (`json.Decoder` with `DisallowUnknownFields`), where it failed like this. The unknown field makes `FromConfigMap` fail, and T13's `checkReadInfo` returns that as an environment error:
 
 ```
+=== RUN   TestRunCheckInfoSkew
+    cmd_check_test.go:581: a field from a newer operator: read ConfigMap nomothetes-system/nomothetes-info: nomothetes-info: json: unknown field "addedByANewerOperator" (CLI/operator skew beyond N and N-1 is unsupported; no consent clears this)
 --- FAIL: TestRunCheckInfoSkew (0.05s)
-    cmd_check_test.go:553: a field from a newer operator: findings = [EVAL-004], want [CNP-001]; findings: [{Code:EVAL-004 Severity:inconclusive Consent: Consented:false Message:Cilium configuration unknown Line:0 Observed:{File: Kind: Namespace:nomothetes-system Name:nomothetes-info Detail:nomothetes-info: json: unknown field "addedByANewerOperator"}}]
 FAIL
 ```
 
-If you see that failure, `FromConfigMap` still rejects unknown fields: the contract change has not landed. Stop. Do not work around it in `cmd_check.go` or weaken this test. Ask the owner whether the change goes into M0.01-T19 or M0.04-T9 (index open question 5), wait for it to land, then rerun this step.
+If you see that failure, `FromConfigMap` still rejects unknown fields: your tree lacks M0.01-T19 as planned (design §16.3 item 6). Stop. Do not work around it in `cmd_check.go` or weaken this test. Bring M0.01-T19's `FromConfigMap` into your tree, then rerun this step.
 
-If row 2 fails with `findings = [CNP-001]`, the relaxed `FromConfigMap` no longer checks the schema. That is a defect in the M0.01 change. Report it there; do not change this test.
+If row 2 fails with `another schema: findings = [CNP-001]; want an environment error (exit 4) that no consent clears`, the relaxed `FromConfigMap` no longer checks the schema. That is a defect in the M0.01 change. Report it there; do not change this test. `TestRunCheckEnvironmentErrors` (T13) fails at the same time, on its `nomothetes-info has another schema` row.
+
+If row 2 fails with `another schema: findings = [EVAL-004]; want an environment error (exit 4) that no consent clears`, your `checkReadInfo` still turns a `FromConfigMap` error into EVAL-004, the rule before the owner's decision of 2026-12-03. Take T13's `checkReadInfo` as this plan gives it; do not change this test to expect EVAL-004.
 
 **Step 3: Run the package.**
 
@@ -6136,7 +6189,289 @@ test(cli): pin nomothetes-info version skew in runCheck
 
 check must read nomothetes-info written by a newer operator, whose
 extra fields this nomo does not know (design section 10: N and N-1).
-A different schema still gives EVAL-004.
+A different schema is skew outside N and N-1: an environment error
+(exit 4) that no consent clears (design section 16.3 item 4).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+EOF
+```
+
+Expected: `gofmt -l` prints nothing, and `make lint` ends with `0 issues.`
+
+### M0.06-T18: `check` names what `plan --accept inconclusive` clears
+
+Do this task after T17 and before T16.
+
+Design §16.3 item 4 (owner decision of 2026-12-03): `plan --accept inconclusive` writes a plan on exit 3 when every inconclusive finding takes that consent, and `apply` recomputes and honours it. M0.01-T13 gives EVAL-001 to EVAL-004 the consent `inconclusive` and gives trust findings (VER-001 from M0.05, WAVE-002 from M0.07) none. `check` has no `--accept` and applies no consent, so its exit code does not change: a cannot-evaluate result exits 3 and `complete` stays false. What changes is that `check` says which of its inconclusive findings that consent clears, so the reader knows before running `plan` whether `--accept inconclusive` is an option:
+- **JSON:** nothing new. Every finding already carries `consent` from the catalogue (`findings.New`) and `consented: false`. The test pins `"consent":"inconclusive","consented":false` on EVAL-004.
+- **Table:** one line after the item counts, `Cannot evaluate, plan --accept inconclusive clears: EVAL-004`. An inconclusive finding that no consent clears gets `Cannot evaluate, no consent clears: <codes>` instead. `check` emits none today; the line exists so that the table never promises more than `plan` does.
+- **`--help`:** says that `check` takes no `--accept`, names the consent, and says that `check` still exits 3.
+
+`checkInconclusive` decides with `findings.ApplyConsents`, which reads each code's consent from the catalogue (M0.01-T13). So `check` and `plan` agree by construction, and a finding whose `Consent` field was set by hand cannot change the line.
+
+Test design: `TestCheckCommandNamesWhatInconclusiveClears` runs the command against the standard fixture without nomothetes-info (EVAL-004), in JSON, as a table and with `--help`. `TestCheckInconclusiveSplitsByCatalogue` calls `checkInconclusive` and `checkTable` with EVAL-004, EVAL-001 twice, a hand-built VER-999 that claims the consent `inconclusive` (it stands in for a trust finding), and CNP-001. It also checks that no line appears when no finding is inconclusive. Mutations run on 2026-12-03: deciding from the finding's own `Consent` field instead of `ApplyConsents` fails `TestCheckInconclusiveSplitsByCatalogue` (`clearable [EVAL-001 EVAL-004 VER-999], other []`), and dropping `ConsentInconclusive` from EVAL-004 in the catalogue fails both new tests and `TestRunCheckCannotEvaluate`.
+
+**Files:**
+- Modify: `internal/cli/cmd_check.go`
+- Test: `internal/cli/cmd_check_consent_test.go`
+
+**Step 1: Write the failing test.**
+
+`internal/cli/cmd_check_consent_test.go`:
+
+```go
+package cli
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/nomothetes/nomothetes/internal/envelope"
+	"github.com/nomothetes/nomothetes/internal/exitcode"
+	"github.com/nomothetes/nomothetes/internal/findings"
+)
+
+// TestCheckCommandNamesWhatInconclusiveClears: check applies no consent, so a
+// cannot-evaluate result exits 3 and stays incomplete. Its output names the
+// plan consent that clears it (design §16.3 item 4).
+func TestCheckCommandNamesWhatInconclusiveClears(t *testing.T) {
+	_, path := checkDocs(t, apiIngressMP)
+	f := standardFixture(t)
+	f.core = nil // no nomothetes-info: EVAL-004
+	k := f.kube(t)
+
+	code, out, _ := runCheckCommand(t, k, path, "--context", "c", "-o", "json")
+	var env struct {
+		Complete bool `json:"complete"`
+		ExitCode int  `json:"exitCode"`
+		Findings []struct {
+			Code      string `json:"code"`
+			Consent   string `json:"consent"`
+			Consented bool   `json:"consented"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	if code != exitcode.Inconclusive || env.ExitCode != exitcode.Inconclusive || env.Complete {
+		t.Fatalf("check must exit 3 and stay incomplete: code %d, envelope %+v", code, env)
+	}
+	if len(env.Findings) != 1 || env.Findings[0].Code != "EVAL-004" || env.Findings[0].Consent != "inconclusive" || env.Findings[0].Consented {
+		t.Fatalf("findings = %+v; want EVAL-004 with consent inconclusive, not consented", env.Findings)
+	}
+
+	_, table, _ := runCheckCommand(t, k, path, "--context", "c", "-o", "table")
+	for _, want := range []string{
+		"Cannot evaluate, plan --accept inconclusive clears: EVAL-004\n",
+		"exit 3 (inconclusive)\n",
+	} {
+		if !strings.Contains(table, want) {
+			t.Errorf("table lacks %q:\n%s", want, table)
+		}
+	}
+	if strings.Contains(table, "no consent clears") {
+		t.Errorf("EVAL-004 takes the consent inconclusive:\n%s", table)
+	}
+
+	_, help, _ := runCheckCommand(t, k, "--help")
+	for _, want := range []string{"check takes no --accept", "plan --accept inconclusive", "check still exits 3"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("help lacks %q:\n%s", want, help)
+		}
+	}
+}
+
+// TestCheckInconclusiveSplitsByCatalogue: whether --accept inconclusive clears
+// a finding comes from the catalogue, as in findings.ApplyConsents, never from
+// the finding. VER-999 stands in for a trust finding (VER-001 in M0.05,
+// WAVE-002 in M0.07) and claims the consent: check never emits such a
+// finding, but the table must not promise that a consent clears it.
+func TestCheckInconclusiveSplitsByCatalogue(t *testing.T) {
+	forged := findings.Finding{Code: "VER-999", Severity: findings.Inconclusive, Consent: findings.ConsentInconclusive}
+	fs := []findings.Finding{
+		findings.New(findings.EVAL004, findings.Observed{}),
+		findings.New(findings.EVAL001, findings.Observed{Name: "a"}),
+		findings.New(findings.EVAL001, findings.Observed{Name: "b"}),
+		forged,
+		findings.New(findings.CNP001, findings.Observed{}),
+	}
+	clearable, other := checkInconclusive(fs)
+	if strings.Join(clearable, ",") != "EVAL-001,EVAL-004" || strings.Join(other, ",") != "VER-999" {
+		t.Fatalf("clearable %v, other %v; want [EVAL-001 EVAL-004] and [VER-999]", clearable, other)
+	}
+
+	env := envelope.New("CheckResult", envelope.Estimate, envelope.DataPathAPIServer)
+	env.Findings = fs
+	var b strings.Builder
+	if err := checkTable(env)(&b); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Cannot evaluate, plan --accept inconclusive clears: EVAL-001, EVAL-004\n",
+		"Cannot evaluate, no consent clears: VER-999\n",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("table lacks %q:\n%s", want, b.String())
+		}
+	}
+
+	none := envelope.New("CheckResult", envelope.Estimate, envelope.DataPathAPIServer)
+	none.Findings = []findings.Finding{findings.New(findings.CNP001, findings.Observed{})}
+	b.Reset()
+	if err := checkTable(none)(&b); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), "Cannot evaluate") {
+		t.Errorf("no finding is inconclusive, so no line:\n%s", b.String())
+	}
+}
+```
+
+**Step 2: Run it and watch it fail.**
+
+```bash
+go test ./internal/cli/
+```
+
+Expected: a build failure, `undefined: checkInconclusive`.
+
+**Step 3: Write the implementation.** Five edits in `internal/cli/cmd_check.go`, all in the code T15 wrote. First, in the `Long` help of `newCheckCmd`, find:
+
+```go
+Exit codes: 0 pass, 1 blocking finding, 2 usage, 3 cannot evaluate,
+4 environment.`,
+```
+
+and replace it with:
+
+```go
+check takes no --accept and applies no consent. In JSON output each
+finding's "consent" names the plan --accept value that clears it.
+plan --accept inconclusive clears the cannot-evaluate findings EVAL-001
+to EVAL-004 (never VER-001 or WAVE-002); check still exits 3 for them.
+
+Exit codes: 0 pass, 1 blocking finding, 2 usage, 3 cannot evaluate,
+4 environment.`,
+```
+
+Second, find the doc comment of `checkEnvelope`:
+
+```go
+// checkEnvelope builds the CheckResult envelope. Complete is false when any
+// finding is inconclusive.
+```
+
+and replace it with:
+
+```go
+// checkEnvelope builds the CheckResult envelope. Complete is false when any
+// finding is inconclusive, whether or not a consent clears it: check applies
+// no consent, so every finding keeps Consented false and the exit code is
+// findings.ExitCode of the findings as they are. A finding's Consent names
+// the plan --accept value that clears it ("inconclusive" for EVAL-001 to
+// EVAL-004, design §16.3 item 4).
+```
+
+Third, find:
+
+```go
+func checkPosture(defaultDeny bool) string {
+```
+
+and replace it with:
+
+```go
+// checkInconclusive returns the codes of the inconclusive findings in fs,
+// sorted and without duplicates, split by whether `plan --accept
+// inconclusive` clears them (design §16.3 item 4). It asks
+// findings.ApplyConsents, which reads each code's consent from the
+// catalogue, so check and plan agree: EVAL-001 to EVAL-004 are clearable,
+// and any other inconclusive code (VER-001, WAVE-002) is not. It only
+// reports: check applies no consent, and a cannot-evaluate result still
+// exits 3.
+func checkInconclusive(fs []findings.Finding) (clearable, other []string) {
+	for _, f := range findings.ApplyConsents(fs, []findings.Consent{findings.ConsentInconclusive}) {
+		if f.Severity != findings.Inconclusive {
+			continue
+		}
+		if f.Consented {
+			clearable = append(clearable, string(f.Code))
+		} else {
+			other = append(other, string(f.Code))
+		}
+	}
+	slices.Sort(clearable)
+	slices.Sort(other)
+	return slices.Compact(clearable), slices.Compact(other)
+}
+
+func checkPosture(defaultDeny bool) string {
+```
+
+Fourth, find the doc comment of `checkTable`:
+
+```go
+// checkTable prints the items of a CheckResult envelope. Emit adds the findings.
+```
+
+and replace it with:
+
+```go
+// checkTable prints the items of a CheckResult envelope and names the
+// inconclusive findings that `plan --accept inconclusive` clears (and any that
+// no consent clears). Emit adds the findings.
+```
+
+Fifth, in `checkTable`, find:
+
+```go
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+		for _, s := range selectors {
+```
+
+and replace it with:
+
+```go
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+		clearable, other := checkInconclusive(env.Findings)
+		if len(clearable) > 0 {
+			fmt.Fprintf(w, "Cannot evaluate, plan --accept inconclusive clears: %s\n", strings.Join(clearable, ", "))
+		}
+		if len(other) > 0 {
+			fmt.Fprintf(w, "Cannot evaluate, no consent clears: %s\n", strings.Join(other, ", "))
+		}
+		for _, s := range selectors {
+```
+
+`cmd_check.go` already imports `fmt`, `slices` and `strings`, so the import block does not change.
+
+**Step 4: Run it and watch it pass.**
+
+```bash
+go test ./internal/cli/
+go test ./internal/cli/ -run 'TestCheckCommandNamesWhatInconclusiveClears|TestCheckInconclusiveSplitsByCatalogue|TestRunCheckCannotEvaluate' -v | grep -c '^--- PASS'
+```
+
+Expected: `ok  	github.com/nomothetes/nomothetes/internal/cli`, then `3`.
+
+**Step 5: Commit.**
+
+```bash
+gofmt -l internal/cli
+make lint
+git add internal/cli/cmd_check.go internal/cli/cmd_check_consent_test.go
+git commit -F - <<'EOF'
+feat(cli): say what plan --accept inconclusive clears in check
+
+check applies no consent, so a cannot-evaluate result still exits 3.
+Its table and help now name the inconclusive findings that the plan
+consent inconclusive clears (design section 16.3 item 4): EVAL-001 to
+EVAL-004, never a trust finding such as VER-001 or WAVE-002.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -6186,7 +6521,7 @@ bin/nomo check policy.yaml | grep -o '"serverMessages":\[[^]]*\]'; echo "exit=${
 
 Expected: `4`; then `"serverMessages":["--estimate replays recorded history; it arrives in milestone M5"]`, the stderr line `nomo: exit 2 (usage)` and `exit=2`; then `"serverMessages":["--context is required; nomo never uses the current context"]`, `nomo: exit 2 (usage)` and `exit=2`. The file need not exist: flags are checked first. Run these lines in bash: `PIPESTATUS` is a bash variable.
 
-The live check against a kind cluster is part of M0.09 (`test/e2e`), which runs `nomo check` on the rewritten demo fixtures.
+The live check against a kind cluster is part of M0.09 (`test/e2e`), which runs `nomo check` on the rewritten demo fixtures. Its floor profile is Kubernetes 1.33 with Cilium 1.18.17 (design §16.3 item 1). M0.09 also owns the manual run on the DGX Spark floor cluster (single-node k3s v1.33.13+k3s2, Cilium 1.18.17, arm64), which never gates CI. Nothing in this plan needs a cluster of a particular Kubernetes minor.
 
 ## Done when
 
@@ -6196,8 +6531,10 @@ The live check against a kind cluster is part of M0.09 (`test/e2e`), which runs 
 - [ ] `Matches` and `Explain` apply Cilium's scoping: a CNP selector never selects another namespace; a CCNP `{}` selects every endpoint; `In [x]` plus `DoesNotExist` never matches.
 - [ ] `Evaluate` counts CNPs, CCNPs and (when enabled) NetworkPolicies, honours `enableDefaultDeny: false` only while `enable-non-default-deny-policies` is true, treats init endpoints as default-deny and skips policies the agent would refuse.
 - [ ] `Analyze` reports flips from primaries only (CNP-001, CNP-002, CNP-007), widening (CNP-011) and l7-bypass (CNP-009) from candidates, CNP-003, CNP-008, CNP-012 and SPEC-002, and EVAL-001 with no evaluation when tiered policies exist.
-- [ ] `runCheck` reports EVAL-001, EVAL-002, EVAL-003 or EVAL-004 and evaluates no endpoint whenever the cluster cannot be evaluated; it finds tiered kinds through discovery at any served version; its findings name the policy file, line and MP; malformed documents are usage errors (exit 2).
-- [ ] `TestRunCheckInfoSkew` (T17) passes: `runCheck` evaluates normally when nomothetes-info carries a field this `nomo` does not know (design §10, N and N−1), and still returns EVAL-004 with exit 3 for another schema.
+- [ ] `runCheck` reports EVAL-001, EVAL-002, EVAL-003 or EVAL-004 and evaluates no endpoint whenever the cluster cannot be evaluated; it finds tiered kinds through discovery at any served version; its findings name the policy file, line and MP; malformed documents are usage errors (exit 2); a nomothetes-info that `FromConfigMap` cannot read is an environment error (exit 4), not EVAL-004 (`TestRunCheckEnvironmentErrors`).
+- [ ] `TestRunCheckCannotEvaluate` (T13) shows that every cannot-evaluate result is unconsented in `runCheck`, is cleared (`findings.Cleared`) once `--accept inconclusive` is applied, and still exits 3 (design §16.3 item 4).
+- [ ] `TestRunCheckInfoSkew` (T17) passes: `runCheck` evaluates normally when nomothetes-info carries a field this `nomo` does not know (design §10 and §16.3 item 6, N and N−1), and returns an environment error (exit 4) and no findings for another schema, so no consent clears it (design §10 and §16.3 item 4).
+- [ ] `nomo check` against a cluster it cannot evaluate exits 3 with `complete: false`; its EVAL-* findings read `consent: inconclusive` and `consented: false`; the table prints `Cannot evaluate, plan --accept inconclusive clears: <codes>`; `--help` says that `check` takes no `--accept` and still exits 3 (T18).
 - [ ] `checkSource` (T13) renders an MP or CMP with the live object's uid, and its doc comment says that a candidate name for an MP or CMP not yet in the cluster is provisional.
 - [ ] `nomo check FILE... --context C` prints a `CheckResult` envelope (evidence `estimate`, data path `apiserver`) with `flip`, `widening` and `l7-bypass` items, and exits 0, 1 or 3 from its findings.
 - [ ] `--explain-selector` adds `selector` items with each requirement and whether it was met; `--estimate` and `--window` exit 2 naming milestone M5; a missing `--context` exits 2.

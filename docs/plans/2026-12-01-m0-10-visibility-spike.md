@@ -2,15 +2,15 @@
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
-**Goal:** On kind with Cilium 1.18, 1.19 and 1.20 plus Hubble Relay, measure whether the `nmt-visibility` candidate makes Cilium emit policy verdicts without allowing or flipping anything, whether shadow candidates widen and bypass L7 exactly as design principle 5 says, and whether the probe's unsatisfiable selector is validated yet selects nothing; then record the results and set `nomoinfo.VisibilityTested` per minor from them.
+**Goal:** On kind with Cilium 1.18, 1.19 and 1.20 plus Hubble Relay, measure whether the `nmt-visibility` candidate makes Cilium emit policy verdicts without allowing or flipping anything, whether shadow candidates widen and bypass L7 exactly as design principle 5 says, and whether the probe's unsatisfiable selector is validated yet selects nothing; then record the results and set `nomoinfo.VisibilityTested` per minor from them. Optionally (T12), run the same cases on the DGX Spark, the real arm64 floor cluster (single-node k3s v1.33.13+k3s2 with Cilium 1.18.17 and Hubble Relay), and record them next to the kind runs without letting them decide anything.
 
-**Architecture:** A time-boxed experiment under `hack/spikes/visibility/`: bash scripts (bash 3.2 compatible) create one kind cluster per Cilium minor, apply fixed workloads, apply children rendered by the real `internal/render` (through a small spike-only Go command), and judge each case by new connections (curl, dig), the CNP `Valid` condition and Hubble flows read through Relay. Every case is a JSON line; `summarize.sh` turns a run into a committed results file per minor. The only product change is the `VisibilityTested` table in `internal/nomoinfo`, which a unit test ties to the committed results.
+**Architecture:** A time-boxed experiment under `hack/spikes/visibility/`: bash scripts (bash 3.2 compatible) create one kind cluster per Cilium minor, apply fixed workloads, apply children rendered by the real `internal/render` (through a small spike-only Go command), and judge each case by new connections (curl, dig), the CNP `Valid` condition and Hubble flows read through Relay. Every case is a JSON line; `summarize.sh` turns a run into a committed results file per minor. The only product change is the `VisibilityTested` table in `internal/nomoinfo`, which a unit test ties to the committed results. The same scripts have a second target, the DGX Spark (`SPIKE_TARGET=spark`), which they check but never install: `run-spark.sh` (T12) reaches it through the kubeconfig that M0.09's Spark scripts write and puts its results in `results/spark/`, which the nomoinfo test does not read.
 
-**Tech Stack:** bash 3.2+, jq 1.6+, kubectl, helm 3.13+, Docker; kind v0.30.0 with `kindest/node:v1.33.4@sha256:25a6018e48dfcaee478f4a59af81157a437f15e6e140bf103f85a2e7cd0cbbf2`; Cilium Helm charts 1.18.17, 1.19.11 and 1.20.5 from `oci://quay.io/cilium/charts/cilium` (digests pinned); Hubble CLI v1.20.4 (sha256 pinned); `registry.k8s.io/e2e-test-images/agnhost:2.66.1` (index digest pinned; the one agnhost pin in M0, shared with M0.09); Go toolchain go1.27.4 for `spikerender`, which imports `internal/render` (M0.02) and `internal/manifest` (M0.01). No new Go module dependencies.
+**Tech Stack:** bash 3.2+, jq 1.6+, kubectl, helm 3.13+, Docker; kind v0.30.0 with `kindest/node:v1.33.4@sha256:25a6018e48dfcaee478f4a59af81157a437f15e6e140bf103f85a2e7cd0cbbf2` (Kubernetes 1.33, the floor: design §16.3 item 1); Cilium Helm charts 1.18.17, 1.19.11 and 1.20.5 from `oci://quay.io/cilium/charts/cilium` (digests pinned); Hubble CLI v1.20.4 (sha256 pinned); `registry.k8s.io/e2e-test-images/agnhost:2.66.1` (index digest pinned; the one agnhost pin in M0, shared with M0.09); Go toolchain go1.27.4 for `spikerender`, which imports `internal/render` (M0.02) and `internal/manifest` (M0.01). No new Go module dependencies. Optional (T12): the DGX Spark floor cluster, single-node k3s v1.33.13+k3s2 with Cilium 1.18.17 and Hubble Relay on arm64. The Spark has run exactly that since its rebuild on 2026-12-03, and M0.09 keeps it.
 
-**Depends on:** `2026-12-01-m0-01-foundation.md` (T4 `api/v1alpha1` names, T16 `internal/manifest`, T19 `internal/nomoinfo`, T21 the render contract); `2026-12-01-m0-02-render.md` (all of it: `Render`, `Probe`, the shadow transform, `ProbeSelectorKey`); `2026-12-01-m0-04-admission-chart.md` T9 (`internal/nomoinfo/visibility.go`) and T10 (`internal/nomoinfo/publisher_test.go`, two tests of which T9 here adjusts). It does not need M0.09: the spike brings its own cluster script (see "Design deviations", item 3).
+**Depends on:** `2026-12-01-m0-01-foundation.md` (T4 `api/v1alpha1` names, T16 `internal/manifest`, T19 `internal/nomoinfo`, T21 the render contract); `2026-12-01-m0-02-render.md` (all of it: `Render`, `Probe`, the shadow transform, `ProbeSelectorKey`); `2026-12-01-m0-04-admission-chart.md` T9 (`internal/nomoinfo/visibility.go`) and T10 (`internal/nomoinfo/publisher_test.go`, two tests of which T9 here adjusts). It does not need M0.09: the spike brings its own cluster script (see "Design deviations", item 3). The one exception is the optional T12, which needs M0.09's Spark scripts (M0.09-T17, `hack/spark/lib.sh`) for the tunnel and the Spark's kubeconfig, and nothing else. It does not wait for M0.09's floor run on the Spark (M0.09-T18): the Spark already runs the floor with Hubble Relay on (rebuilt on 2026-12-03).
 
-**Design refs:** `docs/plans/2026-12-01-nomothetes-design.md` §1 (principle 5: `widening`, `l7-bypass`; principle 6: refuse rather than guess), §3 ("Cilium candidate", "Cilium probe", reconcile step 5), §4 (transition window), §6 (`observe enable`; `evidence` would-drop rule), §8 walkthrough 2 (visibility after the spike, or a NEW-trace fallback), §11 (kind e2e probe test), §12 (maintenance: rerun visibility conformance per Cilium minor), §14 (M0: visibility spike, 0.5 weeks), §16.2 item 7 ("Visibility is opt-in, after the spike").
+**Design refs:** `docs/plans/2026-12-01-nomothetes-design.md` §1 (principle 5: `widening`, `l7-bypass`; principle 6: refuse rather than guess), §3 ("Cilium candidate", "Cilium probe", reconcile step 5), §4 (transition window), §6 (`observe enable`; `evidence` would-drop rule), §8 walkthrough 2 (visibility after the spike, or a NEW-trace fallback), §11 (kind e2e probe test; zero lost events in a window is a precondition; the DGX Spark "needs Relay for the visibility spike"), §12 (floors: Kubernetes 1.33, tested on kind and on the DGX Spark; maintenance: rerun visibility conformance per Cilium minor), §14 (M0: visibility spike, 0.5 weeks), §16.2 item 7 ("Visibility is opt-in, after the spike"), §16.3 items 1 (Kubernetes floor 1.33; the DGX Spark is the arm64 floor cluster and gates nothing), 2 (a probe that times out holds the update), 7 (first-policy L7 reduction stays) and 8 (`ShadowUnsafe` deletes candidates).
 
 ---
 
@@ -18,7 +18,9 @@
 
 ### What this work package is
 
-A spike, not product code. Time box: **0.5 build weeks (2.5 days)**. Suggested split: day 1 for T1 to T3 and the first cluster; day 2 for T4 to T7 on Cilium 1.20; the last half day for T8 to T11. If the box runs out, stop. A minor without a complete results file stays untested (`VisibilityTested` false), which is the safe default, and RESULTS.md says why.
+A spike, not product code. Time box: **0.5 build weeks (2.5 days)**. Suggested split: day 1 for T1 to T3 and the first cluster; day 2 for T4 to T7 on Cilium 1.20; the last half day for T8 to T11, plus T12 if the DGX Spark is up. T12 is the first thing to cut. If the box runs out, stop. A minor without a complete results file stays untested (`VisibilityTested` false), which is the safe default, and RESULTS.md says why.
+
+**Task order.** T1 to T8, then T12 (optional: the DGX Spark run), then T9, T10 and T11. T12 needs T7's `summarize.sh` and runs after the kind runs of T8, so all four runs come from the same scripts. It changes no file T9 touches, so it may also run after T9, but it must run before T10, which fills the Spark column of RESULTS.md (or writes "not run").
 
 The scripts are tools for one engineer on a disposable cluster. They are reviewed for correctness, not polished for users. The one product change (T9) follows TDD.
 
@@ -28,17 +30,18 @@ A **CiliumNetworkPolicy (CNP)** selects pods ("endpoints") with `endpointSelecto
 
 - **A. Visibility.** `nomo observe enable` (M1) will plan a candidate-only MP named `nmt-visibility` whose CNP is `endpointSelector: {}`, `ingress: [{}]`, `egress: [{}]` with default-deny off. `[{}]` is one empty rule: it turns the direction on but allows nothing. The design claims this allows nothing, flips nothing, and still makes Cilium emit verdicts for every endpoint in the namespace (design §6). The source agrees: with only non-default-deny rules, Cilium marks the direction "policy enabled" and inserts a synthesized allow-all rule, and verdict events are emitted only for policy-enabled directions. The spike checks it on a live cluster, per minor.
 - **B. Shadow semantics.** Principle 5 says a candidate still has two side effects. `widening`: on an endpoint that is already default-deny because of another policy, the candidate's allows apply at once, including L7 allows, which combine with L7 rules on the same port. `l7-bypass`: if the candidate has an L4-only or DNS `matchPattern: "*"` rule on a port where an enforcing policy has L7 rules, that L7 filtering switches off. `nomo check` (M0.06) reports both, and each needs a plan consent, so they must be real.
-- **C. Probe.** For a Cilium update, the operator first writes a throw-away **probe** `<name>-nmt-probe`: the new rules with every selector ANDed with `policy.nomothetes.io/probe In [x]` and `policy.nomothetes.io/probe DoesNotExist`. No label set meets both, so the probe selects nothing, yet Cilium's operator still validates its syntax and writes a `Valid` condition (design §3; M0.02 deviation 5). M0.03 trusts that condition before it touches the live child. The spike proves Cilium validates the probe (True for valid rules, False for invalid ones) and that a pod labelled `policy.nomothetes.io/probe=x` is not selected.
+- **C. Probe.** For a Cilium update, the operator first writes a throw-away **probe** `<name>-nmt-probe`: the new rules with every selector ANDed with `policy.nomothetes.io/probe In [x]` and `policy.nomothetes.io/probe DoesNotExist`. No label set meets both, so the probe selects nothing, yet Cilium's operator still validates its syntax and writes a `Valid` condition (design §3; M0.02 deviation 5). M0.03 trusts that condition before it touches the live child; a probe that Cilium has not marked valid within 2 minutes holds the update (`Accepted=Unknown Pending`, retried), so the live child is never changed unvalidated (design §16.3 item 2). The spike proves Cilium validates the probe (True for valid rules, False for invalid ones) and that a pod labelled `policy.nomothetes.io/probe=x` is not selected.
 
 ### Test design: how the spike avoids fooling itself
 
 - **Controls.** A test that cannot fail proves nothing. Each experiment has a control that must show the effect the gates look for: A3 turns `enable-non-default-deny-policies` off, so the same visibility candidate must flip everything to deny-all; C1 applies a satisfiable selector on the probe key, which must cut off `target-x`; B1 to B6 first show the enforcing policy dropping or filtering. If a control fails, the harness or the setup is wrong. Fix that.
 - **A failed gate is a result, not a bug.** If the controls pass and a gate fails, record it. Never edit an expectation or a script to make a gate pass.
-- **One variable per check.** HTTP checks connect to pod IPs, so DNS never decides an HTTP result. B6 asks a CoreDNS pod directly, so Service translation never decides a DNS result. All three minors run on the same node image, so the Cilium minor is the only thing that changes.
+- **One variable per check.** HTTP checks connect to pod IPs, so DNS never decides an HTTP result. B6 asks a CoreDNS pod directly, so Service translation never decides a DNS result. All three minors run on the same node image, so the Cilium minor is the only thing that changes. The DGX Spark run (T12) is the exception on purpose: against kind 1.18 it changes several things at once (k3s, one node, arm64 hardware and kernel, kube-proxy replacement, M0.09's Cilium values), so a difference there says the floor environment matters, not which part of it (decision D12).
 - **New connections only.** Every check is a fresh curl or dig. Cilium judges policy on the first packet of a connection; reused connections would hide changes.
 - **Timing.** A change is detected by polling (`wait_http`, `wait_dns`, `wait_valid`), and the time is recorded. "Nothing changes" is checked only after a sentinel shows the policy is in effect: Valid=True plus the first verdict (A1), or a settle time of at least three times what the C1 control took (C2, C3, C4).
 - **Infrastructure failures stop the run.** If `curl` or `dig` did not run at all (a missing pod, a failed `kubectl exec`), the run stops with a `FATAL` line. It is never recorded as a dropped connection or a failed gate.
-- **Clocks.** Hubble windows use the kind node's clock (`docker exec <node> date`), not the workstation's.
+- **Clocks.** Hubble windows use the kind node's clock (`docker exec <node> date`), not the workstation's. The DGX Spark is one node, so a spike pod's clock is the node's clock: there `node_now` reads `date` in `spike-vis/client`, and no run needs SSH to the Spark.
+- **No lost flows.** A window whose start has left Hubble's ring buffer would hide drops and verdicts (design §11 makes zero lost events a precondition). kind runs size the buffer for a whole run (`cilium-values.yaml`). The Spark keeps M0.09's Cilium values and shares its one buffer with everything else on the node, so on the Spark every window is checked (`buffer_covers`) and a run whose window was cut stops with `FATAL`.
 - **The exact product content.** Candidates and probes are rendered by `internal/render` (through `spikerender`), so the cluster sees what the operator would write. Only the ownerReferences are removed, because no MP exists in the spike cluster and the garbage collector deletes children whose owner is missing.
 
 ### Rules this plan follows
@@ -50,9 +53,10 @@ From M0.01 "Rules every M0 plan follows":
 - Run every command from the repository root.
 
 Spike rules:
-- The scripts never touch `~/.kube/config`. Each cluster has its own kubeconfig at `bin/spike-visibility/kubeconfig-<minor>`; `bin/` is git-ignored (M0.01 T1).
+- The scripts never touch `~/.kube/config`. Each kind cluster has its own kubeconfig at `bin/spike-visibility/kubeconfig-<minor>`; `bin/` is git-ignored (M0.01 T1). The DGX Spark's kubeconfig is the file `SPARK_KUBECONFIG` names, which M0.09's Spark scripts write; `KUBECONFIG` is never left empty, so kubectl cannot fall back to `~/.kube/config`.
 - The scripts never exec into Cilium pods. Debugging uses Hubble, `kubectl get`, and `kubectl logs`.
-- A3 changes `cilium-config` on the spike cluster only, restores it, and every later run's preflight restores it again if a run was aborted.
+- A3 changes `cilium-config` on the spike's cluster only, restores it, and every later run's preflight restores it again if a run was aborted.
+- On the DGX Spark the scripts install, upgrade and delete nothing but the spike's four namespaces (with their pods and CNPs), the spike's one CCNP and A3's temporary `cilium-config` change. Before each experiment `spark_checks` stops the run unless the Spark is the floor cluster `versions.env` describes, Nomothetes is not installed there (its children-guard would deny the spike's rendered children, and A3 would make its operator delete candidates), and no policy outside the spike relies on non-default-deny or carries `managed-by=nomothetes`. `run-spark.sh` removes everything the spike created when it finishes.
 
 ### What this work package produces
 
@@ -60,22 +64,24 @@ Spike rules:
 hack/spikes/visibility/
   README.md            how to run, how to read results, safety, adding a minor
   RESULTS.md           cross-minor results and decisions (template in T7, filled in T10)
-  versions.env         every pinned version and digest
+  versions.env         every pinned version and digest, and the DGX Spark's expected versions
   kind-config.yaml     1 control plane, 2 workers, no default CNI
   cilium-values.yaml   Helm values (Hubble Relay on, non-default-deny on, correlation on)
   workloads.yaml       4 namespaces, 12 pods
-  lib.sh               shared helpers (sourced)
-  cluster.sh           up|down MINOR
+  lib.sh               shared helpers (sourced); targets kind and spark
+  cluster.sh           up|down MINOR (kind only)
   exp-a.sh             experiment A (visibility)
   exp-b.sh             experiment B (shadow semantics)
   exp-c.sh             experiment C (probe)
-  summarize.sh         one run -> results/cilium-1.MINOR.{json,md}
+  summarize.sh         one run -> results/cilium-1.MINOR.{json,md} (a Spark run -> results/spark/)
   selftest.sh          checks summarize.sh offline with synthetic runs
-  run.sh               the whole spike for one minor on a fresh cluster
+  run.sh               the whole spike for one minor on a fresh kind cluster
+  run-spark.sh         the whole spike on the DGX Spark floor cluster (T12, optional)
   spikerender/main.go  renders one child with internal/render (spike tooling)
   mp/                  10 MP and CMP inputs for spikerender
   policies/            7 plain CNPs (enforcing policies and controls)
   results/             committed results, one JSON and one Markdown file per minor
+  results/spark/       the DGX Spark run, if T12 ran (never read by the nomoinfo test)
 internal/nomoinfo/visibility.go       VisibilityTested contents (M0.10 owns them)
 internal/nomoinfo/visibility_test.go  ties the table to results/
 internal/nomoinfo/publisher_test.go   two tests adjusted (owned by M0.04)
@@ -86,22 +92,27 @@ internal/nomoinfo/publisher_test.go   two tests adjusted (owned by M0.04)
 | Thing | Version | Why |
 |---|---|---|
 | kind | v0.30.0 | Installed locally; ships the 1.33.4 node image |
-| Node image | `kindest/node:v1.33.4@sha256:25a6018e48dfcaee478f4a59af81157a437f15e6e140bf103f85a2e7cd0cbbf2` | Kubernetes 1.33 is the only minor Cilium 1.18, 1.19 and 1.20 all test (1.18: 1.30 to 1.33; 1.19: 1.31 to 1.34; 1.20: 1.33 to 1.36) |
+| Node image | `kindest/node:v1.33.4@sha256:25a6018e48dfcaee478f4a59af81157a437f15e6e140bf103f85a2e7cd0cbbf2` | Kubernetes 1.33 is the only minor Cilium 1.18, 1.19 and 1.20 all test (1.18: 1.30 to 1.33; 1.19: 1.31 to 1.34; 1.20: 1.33 to 1.36), and it is the Kubernetes floor (design §16.3 item 1; `version.KubernetesFloor`), so every kind run is a floor run. M0.09's `floor` profile pins the same image |
 | Cilium 1.18 | chart 1.18.17, `sha256:46a9b2187941442fd62825f8cbb6597dc6a73c714721a9ff039d0c75ebb64c7f` | Oldest maintained minor (2026-11-17) |
 | Cilium 1.19 | chart 1.19.11, `sha256:e9e0e95fa728c3f3b6dcf718bfaa085fe53d6f3d8e5c57154c577c7624b096e6` | Middle minor |
 | Cilium 1.20 | chart 1.20.5, `sha256:873a782bf1064b08fbb05f64c4ed50fcb66d6f05f981f817bddd91f038b69935` | Newest minor |
 | Hubble CLI | v1.20.4 (2026-11-06), sha256 per OS and arch in `versions.env` | Newest CLI release older than two weeks; its JSON output uses proto field names (`traffic_direction`, `ingress_allowed_by`, `policy_log`) |
-| agnhost | 2.66.1 (2026-07-29), index `sha256:6e2eef87d0dc77e070a7549bc5fdfa290c0fefe3359eb33c2ad1eda692fe66a4` | Has `curl`, `dig` (bind-tools) and `netexec`, an HTTP server that answers 200 on every path; multi-arch |
+| agnhost | 2.66.1 (2026-07-29), index `sha256:6e2eef87d0dc77e070a7549bc5fdfa290c0fefe3359eb33c2ad1eda692fe66a4` | Has `curl`, `dig` (bind-tools) and `netexec`, an HTTP server that answers 200 on every path; multi-arch (its linux/arm64 image is Alpine 3.21, so busybox `date` is there for the Spark's clock) |
+| DGX Spark (T12, optional; checked, not pinned by the spike) | single-node k3s `v1.33.13+k3s2`, Cilium 1.18.17 (`CILIUM_18`), arm64 | The real floor cluster (design §11, §12 and §16.3 item 1). M0.09 sets it up and keeps it; `versions.env` holds the values `spark_checks` expects, and a change there is a dedicated commit like any pin |
 
-**One agnhost pin for M0.** M0.09's e2e suites use agnhost too. The cross-plan review found M0.09 on 2.61 (`sha256:101f3357...d2e6`) and this plan on 2.66.1, each by its own index digest. The resolution keeps one pin: this plan's 2.66.1 reference above. M0.09 moves to the same reference: its Tech Stack line, the `agnhost` constant in `test/e2e/workload_test.go` (M0.09-T5) and any pins test that names the image. This plan's pin does not change. Both index digests were re-read from registry.k8s.io on 2026-12-01 (appendix). Change the pin only in one commit that updates `versions.env` and M0.09's constant together, then rerun every minor. T11 step 2 checks that the two agree. The Cilium chart digests and the `kindest/node:v1.33.4` digest already match M0.09's.
+**One agnhost pin for M0.** M0.09's e2e suites use agnhost too. The cross-plan review found M0.09 on 2.61 (`sha256:101f3357...d2e6`) and this plan on 2.66.1, each by its own index digest. The resolution keeps one pin: this plan's 2.66.1 reference above. M0.09 moves to the same reference: its Tech Stack line, the `agnhost` constant in `test/e2e/workload_test.go` (M0.09-T5) and any pins test that names the image. This plan's pin does not change. Both index digests were re-read from registry.k8s.io on 2026-12-01 (appendix). Change the pin only in one commit that updates `versions.env` and M0.09's constant together, then rerun every minor. T11 step 2 checks that the two agree. The Cilium chart digests and the `kindest/node:v1.33.4` digest already match M0.09's profiles. Since 2026-12-03 M0.09 has one `floor` profile, which replaced its separate `floor` and `cilium-1.18` profiles: Kubernetes 1.33 on kind v0.30.0 with this `kindest/node:v1.33.4` digest, and Cilium 1.18.17. So the floor job runs the same kind release, node image and Cilium chart as this spike's 1.18 run; only the cluster shape and the Cilium values differ (M0.09 keeps Hubble Relay off until M1).
 
 The chart digests are the OCI manifest digests `helm pull` printed on 2026-12-01. `helm template` with `cilium-values.yaml` was run against all three charts; each rendered `enable-non-default-deny-policies: "true"`, `enable-policy: "default"`, `enable-hubble: "true"`, `hubble-event-buffer-capacity: "65535"`, `hubble-network-policy-correlation-enabled: "true"` and `enable-l7-proxy: "true"`, plus DaemonSets `cilium` and `cilium-envoy` and Deployments `cilium-operator` and `hubble-relay` (Relay Service port 80).
+
+The DGX Spark's Cilium 1.18.17 was installed by Helm, from the chart `cilium/cilium`, when the Spark was rebuilt on 2026-12-03, with M0.09's values (Relay on, kube-proxy replacement with socket LB, VXLAN tunnel), not with `cilium-values.yaml`. Its chart's defaults render the same `enable-policy`, `enable-hubble`, `hubble-network-policy-correlation-enabled`, `enable-l7-proxy` and `enable-non-default-deny-policies` values, which `spark_checks` and `preflight` read live; they do not set `hubble-event-buffer-capacity`, so the agent keeps its default buffer of 4095 flows, which `buffer_covers` guards (appendix).
 
 ## Experiment design
 
 ### Cluster and workloads
 
 One kind cluster per minor, named `nmt-vis-<minor>` (context `kind-nmt-vis-<minor>`), with one control plane and two workers, so some traffic crosses nodes. Hubble Relay is port-forwarded to `localhost:42<minor>` (4218, 4219, 4220).
+
+The optional DGX Spark run (T12) uses the Spark's one node (no traffic crosses nodes), the context of `SPARK_KUBECONFIG` (or `SPARK_CONTEXT`), and Relay on `localhost:4318`. k3s deploys CoreDNS as `kube-system/coredns` with `k8s-app=kube-dns`, the Service `kube-dns` and the domain `cluster.local`, so the workloads, policies and DNS names below serve both targets unchanged.
 
 | Namespace | Pods (all agnhost) | Used by |
 |---|---|---|
@@ -150,24 +161,28 @@ Recorded facts (no pass or fail): `A0.verdictsWithoutPolicy`, `A1.validSeconds`,
 
 The visibility verdict includes the A3 controls. If the harness cannot see a flip with the setting off, it cannot claim "no flip" with it on (principle 6).
 
+The DGX Spark run gets the same three verdicts, computed the same way, but they decide nothing on their own: they go to `results/spark/`, which `VisibilityTested` never reads (design §16.3 item 1: the Spark gates nothing), and decision D12 says what a difference from kind 1.18 means.
+
 ## Contracts added
 
 No new exported Go identifiers. Three contracts other work packages rely on:
 
 1. **Results file** `hack/spikes/visibility/results/cilium-1.<minor>.json`, schema `nomothetes.io/spike/visibility/v1`:
    ```text
-   {schema, ciliumMinor, env{cilium, ciliumMinor, kubernetes, kind, nodeImage, hubbleCLI, agnhost, date},
+   {schema, ciliumMinor, env{target, cilium, ciliumMinor, kubernetes, kind, nodeImage, nodes, nodeArch,
+                             kernel, ciliumImage, hubbleCLI, agnhost, date},
     complete, missing[], verdict{visibility, shadowSemantics, probe},
     cases[{id, group, kind, expected, observed, pass}], recorded{<key>: <json>}}
    ```
-   `internal/nomoinfo/visibility_test.go` reads `schema`, `ciliumMinor`, `complete` and `verdict.visibility`.
+   `env.target` is `kind` or `spark`; on the Spark `kind` and `nodeImage` are null. A Spark run is written to `results/spark/cilium-1.<minor>.json` with the same schema. `internal/nomoinfo/visibility_test.go` reads `schema`, `ciliumMinor`, `complete` and `verdict.visibility` of `results/cilium-1.*.json` only; it never reads `results/spark/`.
 2. **`nomoinfo.VisibilityTested` contents.** M0.04 created the empty map and publishes `Capabilities.VisibilityTested = VisibilityTested[CiliumMinor(version)]`. M0.10 fills it; a minor is true only if its results file says so. M1's `observe enable` refuses a minor whose flag is false unless the human gives `--accept untested` (design §6).
 3. **Cross-package edit (M0.04 owns the file):** in `internal/nomoinfo/publisher_test.go`, `TestPublishOnceWritesInfo` changes from "VisibilityTested is false" to "VisibilityTested equals the table for minor 20", and `TestVisibilityTestedFollowsTheCiliumMinor` restores the entry it sets instead of deleting it, because the table is no longer empty (T9).
 
 How other work packages use the spike:
 - **M0.09 (kind e2e):** keeps the probe regression tests of design §11 (its T6). Its `TestCandidateL7Bypass` logs L3-only bypass per minor; once D8 is recorded, that subtest asserts the recorded result. When M1 turns Relay on in `hack/kind`, a Go version of experiment A can join its suites; `workloads.yaml`, `policies/` and the case catalogue here are the reference. It uses the same agnhost reference as `versions.env` (see "Pinned versions").
+- **M0.09 (DGX Spark scripts, `hack/spark/`):** T12 uses them and needs only this from M0.09: a kubeconfig file on the workstation that reaches the Spark's API server while a tunnel is open (M0.09-T17's `hack/spark/lib.sh`: `require_spark`, then `tunnel_up` writes `bin/spark/kubeconfig`, context `nomo-spark`); Hubble Relay left on (design §11: the Spark "needs Relay for the visibility spike"); and Nomothetes uninstalled from the Spark and no M0.09 run there while T12 runs. The Spark itself is ready: since its rebuild on 2026-12-03 it runs the floor (k3s v1.33.13+k3s2, Cilium 1.18.17) with Hubble Relay on and without Nomothetes, so T12 needs no rebuild and does not wait for M0.09-T18. If M0.09 moves the Spark to other versions, `versions.env` changes in the same commit.
 - **M0.06 (`check`):** decisions D7 and D8 confirm or narrow its l7-bypass rules.
-- **M0.02 (render):** decision D9 is evidence for its open question 1.
+- **M0.02 (render):** design §16.3 item 7 keeps the first-policy L7 reduction; decision D9 records the evidence behind it (B7).
 - **M1:** `observe enable` (D1 to D3); the transition window (D11).
 - **M2:** the would-drop attribution rule (D4).
 
@@ -175,16 +190,16 @@ How other work packages use the spike:
 
 Items 1 and 2 are also marked "DESIGN DEVIATION:" in the task that implements them.
 
-1. **`observe enable` must also refuse when `enable-non-default-deny-policies` is not true** (design §6: the visibility candidate "allows and flips nothing"). That holds only while the agent option is true; when false, Cilium forces `enableDefaultDeny` to true and `nmt-visibility` becomes deny-all for the whole namespace (verified in source; M0.01 Appendix A.5, row 10). A3 demonstrates it on each minor. Decision D3 records that M1 refuses unless `nomoinfo.CiliumConfig.ShadowSafe()` is true. (T4)
-2. **The spike also measures L3-only and overlapping-selector bypass, and verbatim first-policy L7** (principle 5 names only "L4-only or DNS-`*`"). M0.06 already counts L3-only allows and peer overlap (its deviation 2), and M0.02 keeps the first-policy L7 reduction for proxy reasons (its deviation 4 and open question 1). B4, B5 and B7 are record cases that settle those choices. (T5)
-3. **Not a design deviation, but a plan-level one:** M0.10 depends on M0.01, M0.02 and M0.04-T9/T10, not on M0.09. The index `2026-12-01-m0-plan.md` is authoritative for dependencies and lists exactly that; the M0.01 work-package table, which first said "02 and 09", was corrected to "01, 02, 04-T9/T10" to match. M0.04-T9 and T10 are needed only from this plan's T9 on; T1 to T8 can run as soon as M0.02 lands. M0.09 is not needed: M0.09's kind profiles keep Hubble Relay off until M1, and the spike needs Relay plus a `cilium-config` it can change and restore. So it brings its own `cluster.sh` and can run before M0.09 exists; M0.09's plan agrees. M0.09 keeps the probe regression tests of design §11 (`TestProbeCatchesInvalidUpdate`, `TestProbeSelectorSelectsNothing`) and a datapath l7-bypass test (`TestCandidateL7Bypass`) on the CI path.
+1. **`observe enable` must also refuse when `enable-non-default-deny-policies` is not true** (design §6: the visibility candidate "allows and flips nothing"). That holds only while the agent option is true; when false, Cilium forces `enableDefaultDeny` to true and `nmt-visibility` becomes deny-all for the whole namespace (verified in source; M0.01 Appendix A.5, row 10). A3 demonstrates it on each minor. Design §16.3 item 8 now covers the operator's side: when the option is false, missing or unreadable (all three unsafe), the operator deletes existing candidate children (`ShadowUnsafe`), the visibility candidate included. The refusal in `observe enable` before anything is planned is still not in the design. Decision D3 records that M1 refuses unless `nomoinfo.CiliumConfig.ShadowSafe()` is true. (T4)
+2. **The spike also measures L3-only and overlapping-selector bypass, and verbatim first-policy L7** (principle 5 names only "L4-only or DNS-`*`"). M0.06 already counts L3-only allows and peer overlap (its deviation 2), and M0.02 keeps the first-policy L7 reduction, which design §16.3 item 7 confirms. B4 and B5 are record cases that settle M0.06's choices; B7 records the evidence behind §16.3 item 7 (D9). (T5)
+3. **Not a design deviation, but a plan-level one:** M0.10 depends on M0.01, M0.02 and M0.04-T9/T10, not on M0.09. The index `2026-12-01-m0-plan.md` is authoritative for dependencies and lists exactly that; the M0.01 work-package table, which first said "02 and 09", was corrected to "01, 02, 04-T9/T10" to match. M0.04-T9 and T10 are needed only from this plan's T9 on; T1 to T8 can run as soon as M0.02 lands. M0.09 is not needed: M0.09's kind profiles keep Hubble Relay off until M1, and the spike needs Relay plus a `cilium-config` it can change and restore. So it brings its own `cluster.sh` and can run before M0.09 exists; M0.09's plan agrees. M0.09 keeps the probe regression tests of design §11 (`TestProbeCatchesInvalidUpdate`, `TestProbeSelectorSelectsNothing`) and a datapath l7-bypass test (`TestCandidateL7Bypass`) on the CI path. The optional T12 is the one task that uses M0.09: its Spark scripts (M0.09-T17) provide the tunnel and the Spark's kubeconfig (see "How other work packages use the spike"). The Spark already runs the floor with Hubble Relay on, so T12 needs no M0.09 run. Skipping T12 leaves every other task, and the kind results, unchanged.
 
 ## Tasks
 
 
 ### M0.10-T1: Pinned versions, shared helpers and the cluster script
 
-This task builds the harness and one cluster (Cilium 1.20). Nothing is tested yet except the helpers' offline behaviour and the cluster's configuration.
+This task builds the harness and one cluster (Cilium 1.20). Nothing is tested yet except the helpers' offline behaviour and the cluster's configuration. `lib.sh` also carries the second target, the DGX Spark floor cluster (`SPIKE_TARGET=spark`), which only T12 uses. kind is the default, and no Spark branch runs on kind, so every run, kind or Spark, comes from the same scripts.
 
 **Files:**
 - Create: `hack/spikes/visibility/versions.env`, `hack/spikes/visibility/kind-config.yaml`, `hack/spikes/visibility/cilium-values.yaml`, `hack/spikes/visibility/lib.sh`, `hack/spikes/visibility/cluster.sh`
@@ -205,7 +220,8 @@ git rev-parse HEAD >bin/spike-visibility/base-commit
 # dedicated commit, and rerun every minor afterwards.
 
 # kind and the node image. Kubernetes 1.33 is the only minor that Cilium 1.18,
-# 1.19 and 1.20 all test, so every minor runs on the same node image.
+# 1.19 and 1.20 all test, so every minor runs on the same node image. It is
+# also the Kubernetes floor (design section 16.3 item 1).
 KIND_VERSION=v0.30.0
 KIND_NODE_IMAGE=kindest/node:v1.33.4@sha256:25a6018e48dfcaee478f4a59af81157a437f15e6e140bf103f85a2e7cd0cbbf2
 
@@ -230,6 +246,15 @@ HUBBLE_SHA256_LINUX_ARM64=cccecf20e204c0bcbb2635c5efc9672fea0e33a58d01f04e94324c
 # pin in M0: M0.09's e2e suites (test/e2e/workload_test.go) use the same
 # reference, so change both in one commit.
 AGNHOST_IMAGE=registry.k8s.io/e2e-test-images/agnhost:2.66.1@sha256:6e2eef87d0dc77e070a7549bc5fdfa290c0fefe3359eb33c2ad1eda692fe66a4
+
+# The DGX Spark floor cluster (design section 16.3 item 1), used only by
+# run-spark.sh (T12): single-node k3s on the Kubernetes floor with Cilium 1.18
+# and Hubble Relay, on arm64. M0.09 sets it up and keeps it; the spike checks
+# these values and never installs or upgrades anything there. Its Cilium
+# version is CILIUM_18 above.
+SPARK_K3S_VERSION=v1.33.13+k3s2
+SPARK_CILIUM_MINOR=18
+SPARK_NODE_ARCH=arm64
 ```
 
 `hack/spikes/visibility/kind-config.yaml`:
@@ -278,11 +303,16 @@ hubble:
 - `http_code` and `dns_status` stop the run when the tool did not run at all (for example a missing pod), so an infrastructure failure is never mistaken for a dropped connection.
 - They mostly run inside a command substitution, `"$(http_code ...)"`. Bash clears `set -e` there, and `exit` ends only that subshell, so a plain `die` would let the script carry on and record a false gate failure. `die` therefore also sends TERM to the script itself; a TERM trap turns that into a normal exit, so the EXIT trap still stops the port-forward. Polling loops (`wait_http`, `wait_dns`) end at once with `|| exit 1` instead of polling until their timeout.
 - `record_case` and `record_value` are the only writers of results.
+- `SPIKE_TARGET` picks the cluster: `kind` (the default) or `spark`. Only `use_minor`, `node_now`, `hubble_flows` (through `buffer_covers`), `preflight`, `write_env` and `setup_run` look at it, and the `spark_*` helpers serve T12. `install_hubble` lives here rather than in `cluster.sh`, because a Spark run creates no kind cluster but still needs the pinned Hubble CLI.
+- shellcheck checks this file on its own (M0.09-T14's `make shellcheck` lists every `hack/spikes/visibility/*.sh`). Four variables are set here but read only by the scripts that source it: `CILIUM_CHART_DIGEST` by `cluster.sh`, and the flow filters `F_VERDICT`, `F_L7` and `F_DENIED` by the `exp-*.sh` scripts (T4 to T6). shellcheck v0.11.0 reports each as unused (SC2034). The first line therefore turns SC2034 off for the whole file and the next comment line says why, as M0.09's `hack/kind/lib.sh` and `hack/spark/lib.sh` do. The directive must stay on the first line, before any command, to cover the file. Step 5 runs shellcheck.
 
 `hack/spikes/visibility/lib.sh`:
 
 ```bash
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2034
+# SC2034 (unused variable) is off for this file: the scripts that source it
+# read CILIUM_CHART_DIGEST (cluster.sh) and F_VERDICT, F_L7 and F_DENIED
+# (exp-a.sh, exp-b.sh and exp-c.sh).
 # lib.sh: shared helpers for the visibility spike (M0.10). Source it from the
 # other scripts; do not run it. It works with bash 3.2 (macOS /bin/bash).
 #
@@ -319,8 +349,20 @@ need() {
 	done
 }
 
+# SPIKE_TARGET picks the cluster: "kind" (default), a cluster that cluster.sh
+# creates per Cilium minor, or "spark", the DGX Spark floor cluster that M0.09
+# keeps (run-spark.sh). For the Spark, SPARK_KUBECONFIG names the kubeconfig
+# that M0.09's Spark scripts write, and SPARK_CONTEXT overrides its current
+# context.
+SPIKE_TARGET="${SPIKE_TARGET:-kind}"
+case "$SPIKE_TARGET" in
+kind | spark) ;;
+*) die "unknown SPIKE_TARGET '$SPIKE_TARGET' (want kind or spark)" ;;
+esac
+
 # use_minor MINOR selects one Cilium minor and sets MINOR, CILIUM_VERSION,
-# CILIUM_CHART_DIGEST, CLUSTER, KCTX, HUBBLE_PORT and KUBECONFIG.
+# CILIUM_CHART_DIGEST, CLUSTER, KCTX, HUBBLE_PORT, RUN_PREFIX and KUBECONFIG.
+# On the Spark only its own minor is valid, and spark_context sets KCTX.
 use_minor() {
 	case "$1" in
 	18) CILIUM_VERSION="$CILIUM_18" CILIUM_CHART_DIGEST="$CILIUM_18_CHART_DIGEST" ;;
@@ -329,10 +371,21 @@ use_minor() {
 	*) die "unsupported Cilium minor '$1' (want 18, 19 or 20)" ;;
 	esac
 	MINOR="$1"
-	CLUSTER="nmt-vis-$1"
-	KCTX="kind-$CLUSTER"
-	HUBBLE_PORT="42$1"
-	export KUBECONFIG="$STATE_DIR/kubeconfig-$1"
+	if [[ "$SPIKE_TARGET" == spark ]]; then
+		[[ "$1" == "$SPARK_CILIUM_MINOR" ]] || die "the DGX Spark runs Cilium 1.$SPARK_CILIUM_MINOR, not 1.$1"
+		CLUSTER=spark
+		KCTX="${SPARK_CONTEXT:-}"
+		HUBBLE_PORT="43$1"
+		RUN_PREFIX="spark-1.$1"
+		# Never empty: with an empty KUBECONFIG, kubectl would read ~/.kube/config.
+		export KUBECONFIG="${SPARK_KUBECONFIG:-$STATE_DIR/spark-kubeconfig-not-set}"
+	else
+		CLUSTER="nmt-vis-$1"
+		KCTX="kind-$CLUSTER"
+		HUBBLE_PORT="42$1"
+		RUN_PREFIX="1.$1"
+		export KUBECONFIG="$STATE_DIR/kubeconfig-$1"
+	fi
 }
 
 # k runs kubectl against the selected cluster only.
@@ -347,9 +400,17 @@ sha256() {
 	fi
 }
 
-# node_now prints the cluster's clock in RFC 3339, read from the control-plane
-# node. Hubble stamps flows with node time, so windows use this clock.
-node_now() { docker exec "$CLUSTER-control-plane" date -u +%Y-%m-%dT%H:%M:%SZ; }
+# node_now prints the cluster's clock in RFC 3339. Hubble stamps flows with
+# node time, so windows use this clock. On kind it is read from the
+# control-plane node. The DGX Spark is one node, so every pod shares its clock:
+# there it is read in spike-vis/client, and a run needs no SSH to the Spark.
+node_now() {
+	if [[ "$SPIKE_TARGET" == spark ]]; then
+		k exec -n spike-vis client -- date -u +%Y-%m-%dT%H:%M:%SZ
+	else
+		docker exec "$CLUSTER-control-plane" date -u +%Y-%m-%dT%H:%M:%SZ
+	fi
+}
 
 # pod_ip NS POD prints the pod's IP.
 pod_ip() { k get pod -n "$1" "$2" -o jsonpath='{.status.podIP}'; }
@@ -474,7 +535,8 @@ hubble_down() {
 
 # hubble_flows SINCE UNTIL OUT NS... writes the policy-verdict, drop and L7
 # events that touch the namespaces to OUT, one GetFlowsResponse JSON per line.
-# Events reach Relay a moment late, so it waits 3 seconds first.
+# Events reach Relay a moment late, so it waits 3 seconds first. On the DGX
+# Spark it then checks that no flow of the window was lost (buffer_covers).
 hubble_flows() {
 	local since="$1" until="$2" out="$3" ns
 	shift 3
@@ -485,6 +547,33 @@ hubble_flows() {
 	sleep 3
 	"$HUBBLE" observe --server "localhost:$HUBBLE_PORT" --since "$since" --until "$until" \
 		--type policy-verdict --type drop --type l7 "${args[@]}" -o jsonpb >"$out"
+	if [[ "$SPIKE_TARGET" == spark ]]; then
+		buffer_covers "$since"
+	fi
+}
+
+# buffer_covers SINCE stops the run when Hubble may have lost flows of the
+# window that starts at SINCE: its ring buffer is full and its oldest flow is
+# newer than SINCE. Design section 11 makes zero lost events a precondition.
+# kind runs size the buffer for a whole run (cilium-values.yaml); the Spark
+# keeps M0.09's values, whose buffer is Cilium's default of 4095 flows and is
+# shared with everything on its one node. With one node, --first 1 is that
+# node's oldest flow. Call it after reading the window: the buffer only moves
+# forward, so a window covered now was covered when it was read.
+buffer_covers() {
+	local st cur max oldest
+	st="$("$HUBBLE" status --server "localhost:$HUBBLE_PORT" 2>&1)" || die "hubble status failed: $st"
+	read -r cur max <<<"$(sed -n 's|^Current/Max Flows: \([0-9,]*\)/\([0-9,]*\).*|\1 \2|p' <<<"$st" | tr -d ,)"
+	[[ -n "${cur:-}" && -n "${max:-}" ]] || die "hubble status printed no Current/Max Flows line: $st"
+	if ((cur < max)); then
+		return 0
+	fi
+	oldest="$("$HUBBLE" observe --server "localhost:$HUBBLE_PORT" --first 1 -o jsonpb |
+		jq -rs '[.[] | select(.flow != null) | .flow.time] | first // ""')"
+	[[ -n "$oldest" ]] || die "Hubble's buffer is full but --first 1 returned no flow"
+	jq -en --arg o "$oldest" --arg s "$1" \
+		'($o | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) <= ($s | fromdateiso8601)' >/dev/null ||
+		die "Hubble's ring buffer ($max flows) no longer reaches back to $1 (oldest flow $oldest): flows of the window were lost"
 }
 
 # count FILE FILTER prints how many flows in a hubble_flows file match the jq
@@ -566,16 +655,26 @@ workloads_up() {
 	done
 }
 
+# cilium_image prints the image of the cilium-agent container.
+cilium_image() {
+	k -n kube-system get ds cilium -o json |
+		jq -r '.spec.template.spec.containers[] | select(.name == "cilium-agent") | .image'
+}
+
+# ndd_value prints cilium-config's enable-non-default-deny-policies, or nothing.
+ndd_value() {
+	k -n kube-system get configmap cilium-config -o json |
+		jq -r '.data["enable-non-default-deny-policies"] // ""'
+}
+
 # preflight stops the run unless the cluster is in the state every experiment
 # assumes. It restores enable-non-default-deny-policies after an aborted run.
 preflight() {
 	local img ndd ip
-	img="$(k -n kube-system get ds cilium -o json |
-		jq -r '.spec.template.spec.containers[] | select(.name == "cilium-agent") | .image')"
+	img="$(cilium_image)"
 	[[ "$img" == *":v$CILIUM_VERSION@"* || "$img" == *":v$CILIUM_VERSION" ]] ||
 		die "cluster runs $img, not Cilium $CILIUM_VERSION"
-	ndd="$(k -n kube-system get configmap cilium-config -o json |
-		jq -r '.data["enable-non-default-deny-policies"] // ""')"
+	ndd="$(ndd_value)"
 	if [[ "$ndd" != "true" ]]; then
 		log "enable-non-default-deny-policies is '$ndd'; restoring true (an earlier run was aborted)"
 		set_ndd true
@@ -589,33 +688,154 @@ preflight() {
 	done
 	wait_http spike-vis client "http://$(pod_ip spike-shadow api):9090/" 200 60 >/dev/null ||
 		die "no HTTP answer from api:9090"
+	if [[ "$SPIKE_TARGET" == spark ]]; then
+		[[ "$(node_now)" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+			die "cannot read the clock in spike-vis/client"
+	fi
 }
 
-# write_env records the versions this run used in $RUN_DIR/env.json.
+# install_hubble downloads the pinned Hubble CLI once and checks its sha256.
+install_hubble() {
+	[[ -x "$HUBBLE" ]] && return 0
+	local os arch want tmp
+	os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+	case "$(uname -m)" in
+	x86_64 | amd64) arch=amd64 ;;
+	arm64 | aarch64) arch=arm64 ;;
+	*) die "no pinned Hubble CLI for $(uname -m)" ;;
+	esac
+	case "$os-$arch" in
+	darwin-arm64) want="$HUBBLE_SHA256_DARWIN_ARM64" ;;
+	darwin-amd64) want="$HUBBLE_SHA256_DARWIN_AMD64" ;;
+	linux-amd64) want="$HUBBLE_SHA256_LINUX_AMD64" ;;
+	linux-arm64) want="$HUBBLE_SHA256_LINUX_ARM64" ;;
+	*) die "no pinned Hubble CLI for $os-$arch" ;;
+	esac
+	mkdir -p "$STATE_DIR"
+	tmp="$(mktemp -d)"
+	curl -sSfL -o "$tmp/hubble.tgz" \
+		"https://github.com/cilium/hubble/releases/download/$HUBBLE_CLI_VERSION/hubble-$os-$arch.tar.gz"
+	[[ "$(sha256 "$tmp/hubble.tgz")" == "$want" ]] || die "Hubble CLI archive checksum mismatch"
+	tar -xzf "$tmp/hubble.tgz" -C "$tmp" hubble
+	install -m 0755 "$tmp/hubble" "$HUBBLE"
+	rm -rf "$tmp"
+}
+
+# spark_context checks that SPARK_KUBECONFIG names a kubeconfig file and sets
+# KCTX to SPARK_CONTEXT or, by default, that file's current context.
+spark_context() {
+	[[ -n "${SPARK_KUBECONFIG:-}" && -f "$SPARK_KUBECONFIG" ]] ||
+		die "set SPARK_KUBECONFIG to the DGX Spark kubeconfig that M0.09's Spark scripts write"
+	KCTX="${SPARK_CONTEXT:-$(kubectl config current-context 2>/dev/null || true)}"
+	[[ -n "$KCTX" ]] || die "$SPARK_KUBECONFIG has no current context; set SPARK_CONTEXT"
+}
+
+# spark_checks stops a DGX Spark run unless the cluster is the floor cluster
+# that versions.env describes and nothing else on it can be disturbed: A3
+# turns enable-non-default-deny-policies off for the whole cluster, so no
+# other CNP or CCNP may rely on it; clean_policies deletes every CCNP
+# labelled managed-by=nomothetes, so only the spike's own may exist; and
+# Nomothetes' VAPs would deny the spike's rendered children. Nomothetes' CRDs
+# may stay after an uninstall (helm.sh/resource-policy: keep), so it looks for
+# its VAPs and Deployments instead. It changes nothing.
+spark_checks() {
+	local gv arch found cfg got want
+	gv="$(k version -o json | jq -r .serverVersion.gitVersion)"
+	[[ "$gv" == "$SPARK_K3S_VERSION" ]] || die "the Spark runs Kubernetes $gv, not $SPARK_K3S_VERSION (versions.env)"
+	arch="$(k get nodes -o json | jq -c '[.items[].status.nodeInfo.architecture]')"
+	[[ "$arch" == "[\"$SPARK_NODE_ARCH\"]" ]] || die "want one $SPARK_NODE_ARCH node; the Spark's nodes are $arch"
+	found="$(k get validatingadmissionpolicies -o json |
+		jq -r '[.items[].metadata.name | select(startswith("nomothetes")) | " vap/\(.)"] | join("")')"
+	found="$found$(k get deployments -A -o json |
+		jq -r '[.items[] | select(.metadata.name | startswith("nomothetes")) | " deployment/\(.metadata.namespace)/\(.metadata.name)"] | join("")')"
+	[[ -z "$found" ]] || die "Nomothetes is installed on the Spark:$found; uninstall it first"
+	found="$(k get cnp,ccnp -A -o json | jq -r --arg spike "$SPIKE_NAMESPACES" '
+		($spike | split(" ")) as $ns
+		| [.items[]
+		| (.metadata.namespace // "") as $n
+		| select(any($ns[]; . == $n) | not)
+		| select(.metadata.name != "probe-cluster-nmt-probe")
+		| select(([.spec, (.specs // [])[]] | map(select(. != null))
+				| any(.[]; .enableDefaultDeny.ingress == false or .enableDefaultDeny.egress == false))
+			or (.kind == "CiliumClusterwideNetworkPolicy"
+				and (.metadata.labels["app.kubernetes.io/managed-by"] // "") == "nomothetes"))
+		| " \(.kind)/\(if $n == "" then "-" else $n end)/\(.metadata.name)"] | join("")')"
+	[[ -z "$found" ]] || die "policies outside the spike that A3 or clean_policies would change:$found"
+	cfg="$(k -n kube-system get configmap cilium-config -o json)"
+	got="$(jq -c '.data | {"enable-policy", "enable-hubble", "hubble-network-policy-correlation-enabled", "enable-l7-proxy"}' <<<"$cfg")"
+	want='{"enable-policy":"default","enable-hubble":"true","hubble-network-policy-correlation-enabled":"true","enable-l7-proxy":"true"}'
+	[[ "$got" == "$want" ]] || die "the Spark's cilium-config has $got; the spike needs $want"
+	k -n kube-system rollout status ds/cilium --timeout=5m >/dev/null || die "the cilium DaemonSet is not ready"
+	k -n kube-system rollout status deploy/cilium-operator --timeout=5m >/dev/null || die "cilium-operator is not ready"
+	k -n kube-system rollout status deploy/hubble-relay --timeout=5m >/dev/null ||
+		die "Hubble Relay is not ready (the Spark needs hubble.relay.enabled=true)"
+	k -n kube-system rollout status deploy/coredns --timeout=5m >/dev/null || die "CoreDNS is not ready"
+}
+
+# spark_clean leaves the DGX Spark as the spike found it: it deletes the spike
+# namespaces (with every spike pod and CNP) and the spike's CCNP, and makes sure
+# enable-non-default-deny-policies is true.
+spark_clean() {
+	local ns ndd
+	for ns in $SPIKE_NAMESPACES; do
+		k delete namespace "$ns" --ignore-not-found --wait=true >/dev/null
+	done
+	k delete ccnp probe-cluster-nmt-probe --ignore-not-found --wait=true >/dev/null
+	ndd="$(ndd_value)"
+	if [[ "$ndd" != "true" ]]; then
+		log "enable-non-default-deny-policies is '$ndd'; restoring true"
+		set_ndd true
+	fi
+	log "the Spark is clean: spike namespaces deleted, enable-non-default-deny-policies=true"
+}
+
+# write_env records the versions and the cluster this run used in
+# $RUN_DIR/env.json. On the DGX Spark, kind and nodeImage are null.
 write_env() {
 	[[ -f "$RUN_DIR/env.json" ]] && return 0
-	jq -n --arg cilium "$CILIUM_VERSION" --argjson minor "$MINOR" \
+	local kindv="" image="" nodes
+	if [[ "$SPIKE_TARGET" == kind ]]; then
+		kindv="$(kind version | awk '{print $2}')"
+		image="$KIND_NODE_IMAGE"
+	fi
+	nodes="$(k get nodes -o json | jq -c '[.items[].status.nodeInfo | {architecture, kernelVersion}]')"
+	jq -n --arg target "$SPIKE_TARGET" --arg cilium "$CILIUM_VERSION" --argjson minor "$MINOR" \
 		--arg kubernetes "$(k version -o json | jq -r .serverVersion.gitVersion)" \
-		--arg kind "$(kind version | awk '{print $2}')" --arg nodeImage "$KIND_NODE_IMAGE" \
+		--arg kind "$kindv" --arg nodeImage "$image" --argjson nodes "$nodes" \
+		--arg ciliumImage "$(cilium_image)" \
 		--arg hubbleCLI "$HUBBLE_CLI_VERSION" --arg agnhost "$AGNHOST_IMAGE" \
 		--arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-		'{cilium: $cilium, ciliumMinor: $minor, kubernetes: $kubernetes, kind: $kind,
-		  nodeImage: $nodeImage, hubbleCLI: $hubbleCLI, agnhost: $agnhost, date: $date}' >"$RUN_DIR/env.json"
+		'{target: $target, cilium: $cilium, ciliumMinor: $minor, kubernetes: $kubernetes,
+		  kind: (if $kind == "" then null else $kind end),
+		  nodeImage: (if $nodeImage == "" then null else $nodeImage end),
+		  nodes: ($nodes | length), nodeArch: ($nodes | map(.architecture) | unique | join(",")),
+		  kernel: ($nodes | map(.kernelVersion) | unique | join(",")), ciliumImage: $ciliumImage,
+		  hubbleCLI: $hubbleCLI, agnhost: $agnhost, date: $date}' >"$RUN_DIR/env.json"
 }
 
 # setup_run MINOR prepares an experiment: selects the minor, checks the
-# cluster, creates $RUN_DIR (unless set), builds spikerender, applies the
-# workloads, deletes leftover policies, runs the preflight checks and starts
-# the Hubble port-forward, which stops when the script exits.
+# cluster (on the Spark with spark_checks, before it changes anything),
+# creates $RUN_DIR (unless set), builds spikerender, applies the workloads,
+# deletes leftover policies, runs the preflight checks and starts the Hubble
+# port-forward, which stops when the script exits.
 setup_run() {
 	use_minor "$1"
-	need kubectl kind docker jq go
-	[[ -f "$KUBECONFIG" ]] || die "no cluster for Cilium 1.$MINOR; run: $SPIKE_DIR/cluster.sh up $MINOR"
-	[[ -x "$HUBBLE" ]] || die "no Hubble CLI at $HUBBLE; run: $SPIKE_DIR/cluster.sh up $MINOR"
-	RUN_DIR="${RUN_DIR:-$STATE_DIR/runs/1.$MINOR-$(date -u +%Y%m%dT%H%M%SZ)}"
+	if [[ "$SPIKE_TARGET" == spark ]]; then
+		need kubectl jq go curl tar
+		spark_context
+		install_hubble
+	else
+		need kubectl kind docker jq go
+		[[ -f "$KUBECONFIG" ]] || die "no cluster for Cilium 1.$MINOR; run: $SPIKE_DIR/cluster.sh up $MINOR"
+		[[ -x "$HUBBLE" ]] || die "no Hubble CLI at $HUBBLE; run: $SPIKE_DIR/cluster.sh up $MINOR"
+	fi
+	RUN_DIR="${RUN_DIR:-$STATE_DIR/runs/$RUN_PREFIX-$(date -u +%Y%m%dT%H%M%SZ)}"
 	export RUN_DIR
 	mkdir -p "$RUN_DIR"
 	(cd "$REPO_ROOT" && GOTOOLCHAIN=auto go build -o "$SPIKERENDER" ./hack/spikes/visibility/spikerender)
+	if [[ "$SPIKE_TARGET" == spark ]]; then
+		spark_checks
+	fi
 	workloads_up
 	clean_policies
 	preflight
@@ -633,8 +853,9 @@ setup_run() {
 ```bash
 #!/usr/bin/env bash
 # cluster.sh up|down MINOR: create or delete the kind cluster for one Cilium
-# minor (18, 19 or 20), with Hubble Relay, and install the pinned Hubble CLI.
-# The kubeconfig goes to bin/spike-visibility/kubeconfig-MINOR.
+# minor (18, 19 or 20), with Hubble Relay, and install the pinned Hubble CLI
+# (install_hubble in lib.sh). The kubeconfig goes to
+# bin/spike-visibility/kubeconfig-MINOR. It never touches the DGX Spark.
 source "$(dirname "$0")/lib.sh"
 
 usage() { die "usage: $0 up|down 18|19|20"; }
@@ -657,32 +878,6 @@ fetch_chart() {
 		printf '%s' "$digest" >"$tgz.digest"
 	fi
 	printf '%s' "$tgz"
-}
-
-# install_hubble downloads the pinned Hubble CLI once and checks its sha256.
-install_hubble() {
-	[[ -x "$HUBBLE" ]] && return 0
-	local os arch want tmp
-	os="$(uname -s | tr '[:upper:]' '[:lower:]')"
-	case "$(uname -m)" in
-	x86_64 | amd64) arch=amd64 ;;
-	arm64 | aarch64) arch=arm64 ;;
-	*) die "no pinned Hubble CLI for $(uname -m)" ;;
-	esac
-	case "$os-$arch" in
-	darwin-arm64) want="$HUBBLE_SHA256_DARWIN_ARM64" ;;
-	darwin-amd64) want="$HUBBLE_SHA256_DARWIN_AMD64" ;;
-	linux-amd64) want="$HUBBLE_SHA256_LINUX_AMD64" ;;
-	linux-arm64) want="$HUBBLE_SHA256_LINUX_ARM64" ;;
-	*) die "no pinned Hubble CLI for $os-$arch" ;;
-	esac
-	tmp="$(mktemp -d)"
-	curl -sSfL -o "$tmp/hubble.tgz" \
-		"https://github.com/cilium/hubble/releases/download/$HUBBLE_CLI_VERSION/hubble-$os-$arch.tar.gz"
-	[[ "$(sha256 "$tmp/hubble.tgz")" == "$want" ]] || die "Hubble CLI archive checksum mismatch"
-	tar -xzf "$tmp/hubble.tgz" -C "$tmp" hubble
-	install -m 0755 "$tmp/hubble" "$HUBBLE"
-	rm -rf "$tmp"
 }
 
 cluster_up() {
@@ -713,6 +908,7 @@ cluster_down() {
 }
 
 [[ $# -eq 2 ]] || usage
+[[ "$SPIKE_TARGET" == kind ]] || die "cluster.sh manages kind clusters only; M0.09 sets up the DGX Spark"
 use_minor "$2"
 need kind kubectl helm docker jq curl tar
 case "$1" in
@@ -726,7 +922,7 @@ esac
 chmod +x hack/spikes/visibility/cluster.sh
 ```
 
-**Step 5: Check the syntax with the oldest bash the scripts support.**
+**Step 5: Check the syntax with the oldest bash the scripts support, then run shellcheck.**
 
 ```bash
 for f in hack/spikes/visibility/lib.sh hack/spikes/visibility/cluster.sh; do /bin/bash -n "$f" && echo "$f ok"; done
@@ -740,6 +936,23 @@ hack/spikes/visibility/cluster.sh ok
 ```
 
 On Linux `/bin/bash` is bash 4 or 5; on macOS it is 3.2. Either is fine.
+
+Then shellcheck. M0.09 pins v0.11.0: its `make shellcheck` (M0.09-T14) installs it as `bin/shellcheck-v0.11.0` and runs it in CI on every `hack/spikes/visibility/*.sh`, with the options below. The command uses that binary if it is there (M0.09-T14 merged first), otherwise the `shellcheck` on your `PATH`:
+
+```bash
+SC=bin/shellcheck-v0.11.0; [ -x "$SC" ] || SC=shellcheck
+"$SC" --version | sed -n 2p
+"$SC" --external-sources --source-path=SCRIPTDIR hack/spikes/visibility/lib.sh hack/spikes/visibility/cluster.sh; echo "exit=$?"
+```
+
+Expected:
+
+```text
+version: 0.11.0
+exit=0
+```
+
+Without the directive on `lib.sh`'s first line, v0.11.0 reports SC2034 for `CILIUM_CHART_DIGEST`, `F_VERDICT`, `F_L7` and `F_DENIED` and ends with `exit=1` (seen on 2026-12-03). Fix any other finding in the code. As in M0.09-T14, a directive is only for a finding that is wrong for the script, with the reason on the next comment line. Another shellcheck version may report other findings; v0.11.0 decides. If the second command prints `shellcheck: command not found`, skip the check: T11 step 1 runs it again, and M0.09-T14 runs it in CI.
 
 **Step 6: Check the helpers offline.**
 
@@ -757,6 +970,59 @@ false
 true
 false
 10:00:00 FATAL: unsupported Cilium minor '21' (want 18, 19 or 20)
+exit=1
+```
+
+Then the DGX Spark target, which T12 uses. None of these commands reaches a cluster:
+
+```bash
+SPIKE_TARGET=spark SPARK_KUBECONFIG=/nonexistent/spark.yaml bash -c 'source hack/spikes/visibility/lib.sh; use_minor 18; echo "$CLUSTER $HUBBLE_PORT $RUN_PREFIX $CILIUM_VERSION $KUBECONFIG"'
+SPIKE_TARGET=spark bash -c 'source hack/spikes/visibility/lib.sh; use_minor 18; echo "${KUBECONFIG#"$PWD/"}"'
+SPIKE_TARGET=spark bash -c 'source hack/spikes/visibility/lib.sh; use_minor 20'; echo "exit=$?"
+SPIKE_TARGET=spark bash -c 'source hack/spikes/visibility/lib.sh; use_minor 18; spark_context'; echo "exit=$?"
+SPIKE_TARGET=minikube bash -c 'source hack/spikes/visibility/lib.sh'; echo "exit=$?"
+SPIKE_TARGET=spark hack/spikes/visibility/cluster.sh up 18; echo "exit=$?"
+```
+
+Expected (the timestamps differ). The second line shows that an unset `SPARK_KUBECONFIG` never leaves `KUBECONFIG` empty, so kubectl cannot fall back to `~/.kube/config`:
+
+```text
+spark 4318 spark-1.18 1.18.17 /nonexistent/spark.yaml
+bin/spike-visibility/spark-kubeconfig-not-set
+10:00:00 FATAL: the DGX Spark runs Cilium 1.18, not 1.20
+exit=1
+10:00:00 FATAL: set SPARK_KUBECONFIG to the DGX Spark kubeconfig that M0.09's Spark scripts write
+exit=1
+10:00:00 FATAL: unknown SPIKE_TARGET 'minikube' (want kind or spark)
+exit=1
+10:00:00 FATAL: cluster.sh manages kind clusters only; M0.09 sets up the DGX Spark
+exit=1
+```
+
+Last, `buffer_covers`, with a stand-in for the Hubble CLI whose buffer is full (unless `STUB_CUR` says otherwise) and whose oldest flow is at 10:00:30.25:
+
+```bash
+mkdir -p bin/spike-visibility/stub
+cat >bin/spike-visibility/stub/hubble <<'EOF'
+#!/bin/sh
+# Stand-in for the Hubble CLI (M0.10-T1 step 6).
+case "$1" in
+status) echo "Current/Max Flows: ${STUB_CUR:-4,095}/4,095 (100.00%)" ;;
+observe) echo '{"flow":{"time":"2026-12-03T10:00:30.250Z"}}' ;;
+esac
+EOF
+chmod +x bin/spike-visibility/stub/hubble
+bash -c 'source hack/spikes/visibility/lib.sh; HUBBLE=bin/spike-visibility/stub/hubble HUBBLE_PORT=1; buffer_covers 2026-12-03T10:00:31Z && echo covered'
+STUB_CUR=12 bash -c 'source hack/spikes/visibility/lib.sh; HUBBLE=bin/spike-visibility/stub/hubble HUBBLE_PORT=1; buffer_covers 2026-12-03T10:00:29Z && echo covered'
+bash -c 'source hack/spikes/visibility/lib.sh; HUBBLE=bin/spike-visibility/stub/hubble HUBBLE_PORT=1; buffer_covers 2026-12-03T10:00:29Z && echo covered'; echo "exit=$?"
+```
+
+Expected: the window from 10:00:31 is covered; a buffer that is not full covers any window; a full buffer whose oldest flow is newer than the window's start stops the run:
+
+```text
+covered
+covered
+10:00:00 FATAL: Hubble's ring buffer (4095 flows) no longer reaches back to 2026-12-03T10:00:29Z (oldest flow 2026-12-03T10:00:30.250Z): flows of the window were lost
 exit=1
 ```
 
@@ -805,10 +1071,14 @@ git add hack/spikes/visibility/versions.env hack/spikes/visibility/kind-config.y
 git commit -F - <<'EOF'
 chore(spike): add the visibility spike cluster script and helpers
 
-Pin kind v0.30.0 with the Kubernetes 1.33.4 node image, the Cilium
-1.18.17, 1.19.11 and 1.20.5 charts by digest, Hubble CLI v1.20.4 by
-sha256 and agnhost 2.66.1 by digest. cluster.sh creates one kind
-cluster per Cilium minor with Hubble Relay and its own kubeconfig.
+Pin kind v0.30.0 with the Kubernetes 1.33.4 node image (the Kubernetes
+floor), the Cilium 1.18.17, 1.19.11 and 1.20.5 charts by digest, Hubble
+CLI v1.20.4 by sha256 and agnhost 2.66.1 by digest. cluster.sh creates
+one kind cluster per Cilium minor with Hubble Relay and its own
+kubeconfig. lib.sh also knows the DGX Spark floor cluster as a second
+target that it checks but never installs, and guards its Hubble windows
+against a full ring buffer. It turns off shellcheck's SC2034 for the
+variables that only the scripts sourcing it read.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -1806,7 +2076,7 @@ EOF
 
 The runs in T4 to T6 are shakedown runs on the T1 cluster: they prove the scripts work. The results that count come from `run.sh` on fresh clusters (T7, T8). Shakedown run directories are not committed.
 
-DESIGN DEVIATION: (A3) design §6 says the visibility candidate "allows and flips nothing". That is true only while `enable-non-default-deny-policies` is true. A3 shows the flip with the setting off, and decision D3 makes M1's `observe enable` refuse unless `ShadowSafe()` is true.
+DESIGN DEVIATION: (A3) design §6 says the visibility candidate "allows and flips nothing". That is true only while `enable-non-default-deny-policies` is true. A3 shows the flip with the setting off, and decision D3 makes M1's `observe enable` refuse unless `ShadowSafe()` is true. Design §16.3 item 8 already makes the operator delete existing candidates when the setting is false, missing or unreadable (`ShadowUnsafe`; `ShadowSafe()` is true only for an explicit true); the refusal before planning is what still differs from the design.
 
 **Files:**
 - Create: `hack/spikes/visibility/exp-a.sh`
@@ -2078,7 +2348,7 @@ EOF
 
 ### M0.10-T5: Experiment B, shadow semantics
 
-DESIGN DEVIATION: (B4, B5, B7) principle 5 names only L4-only and DNS-`*` rules. These three record cases also measure an overlapping selector, an L3-only allow and verbatim first-policy HTTP, which settle M0.06's L3-only and overlap rules and M0.02's open question 1. No verdict depends on them.
+DESIGN DEVIATION: (B4, B5, B7) principle 5 names only L4-only and DNS-`*` rules. These three record cases also measure an overlapping selector, an L3-only allow and verbatim first-policy HTTP. B4 and B5 settle M0.06's L3-only and overlap rules; B7 records the evidence behind design §16.3 item 7, which keeps the first-policy L7 reduction. No verdict depends on them.
 
 **Files:**
 - Create: `hack/spikes/visibility/exp-b.sh`
@@ -2506,7 +2776,7 @@ EOF
 - Create: `hack/spikes/visibility/summarize.sh`, `hack/spikes/visibility/selftest.sh`, `hack/spikes/visibility/run.sh`, `hack/spikes/visibility/README.md`, `hack/spikes/visibility/RESULTS.md`
 - Create (by running): `hack/spikes/visibility/results/cilium-1.20.json`, `hack/spikes/visibility/results/cilium-1.20.md`
 
-**Step 1: Write the summarizer.** It needs no cluster. It refuses a run directory with a case ID twice (an experiment run twice into one directory), and it writes through temporary files, so a failed summary never destroys an older result.
+**Step 1: Write the summarizer.** It needs no cluster. It refuses a run directory with a case ID twice (an experiment run twice into one directory), and it writes through temporary files, so a failed summary never destroys an older result. It reads the run's `env.target` and writes a DGX Spark run (T12) to `results/spark/`, so a Spark run can never replace a kind result or reach `VisibilityTested`.
 
 `hack/spikes/visibility/summarize.sh`:
 
@@ -2516,6 +2786,7 @@ EOF
 #   hack/spikes/visibility/results/cilium-1.MINOR.json (read by the
 #   internal/nomoinfo test that guards VisibilityTested) and
 #   hack/spikes/visibility/results/cilium-1.MINOR.md (for people).
+# A DGX Spark run (env.target "spark", T12) goes to results/spark/ instead.
 # RESULTS_DIR overrides the output directory (selftest.sh uses it).
 # It needs no cluster. A verdict is true only when every gate and control case
 # of its group passed and no required case is missing.
@@ -2536,6 +2807,15 @@ C0.identity-labels C1.control-selects C2.valid C2.selects-nothing C2.no-verdicts
 C3.invalid C3.selects-nothing C4.valid C4.selects-nothing C4.no-verdicts"
 
 RESULTS_DIR="${RESULTS_DIR:-$SPIKE_DIR/results}"
+# The nomoinfo test reads only results/cilium-1.*.json, so a Spark run in
+# results/spark/ never decides VisibilityTested (design section 16.3 item 1:
+# the Spark gates nothing).
+target="$(jq -r '.target // "kind"' "$RUN_DIR/env.json")"
+case "$target" in
+kind) ;;
+spark) RESULTS_DIR="$RESULTS_DIR/spark" ;;
+*) die "$RUN_DIR/env.json names an unknown target '$target'" ;;
+esac
 out="$RESULTS_DIR/cilium-1.$MINOR"
 mkdir -p "$RESULTS_DIR"
 # Write to a temporary file first, so a failed run never truncates old results.
@@ -2564,9 +2844,12 @@ jq -n --slurpfile env "$RUN_DIR/env.json" --slurpfile cases "$RUN_DIR/cases.json
 
 jq -r '
 	def cell: tostring | gsub("\\|"; "\\|") | gsub("\n"; " ");
-	"# Visibility spike: Cilium \(.env.cilium)",
+	"# Visibility spike: Cilium \(.env.cilium)\(if .env.target == "spark" then " on the DGX Spark" else "" end)",
 	"",
-	"Kubernetes \(.env.kubernetes), kind \(.env.kind), Hubble CLI \(.env.hubbleCLI), run \(.env.date).",
+	(if .env.target == "spark"
+	 then "Kubernetes \(.env.kubernetes) (k3s), \(.env.nodes) \(.env.nodeArch) node, kernel \(.env.kernel), Hubble CLI \(.env.hubbleCLI), run \(.env.date). This run never decides VisibilityTested."
+	 else "Kubernetes \(.env.kubernetes), kind \(.env.kind)\(if .env.nodeArch then " (\(.env.nodes) \(.env.nodeArch) nodes)" else "" end), Hubble CLI \(.env.hubbleCLI), run \(.env.date)."
+	 end),
 	"",
 	"Verdicts: visibility **\(.verdict.visibility)**, shadow semantics **\(.verdict.shadowSemantics)**, probe **\(.verdict.probe)**. Complete: \(.complete).",
 	(if (.missing | length) > 0 then "\nMissing cases: \(.missing | join(", "))" else empty end),
@@ -2588,7 +2871,7 @@ log "wrote $out.json and $out.md"
 jq -c '{ciliumMinor, complete, verdict}' "$out.json"
 ```
 
-**Step 2: Write the self-test for the summarizer.** The verdicts decide a product flag, so the code that computes them gets its own test. It writes synthetic runs with the real `record_case` and checks four behaviours: all pass, one gate fails, a case is missing, a case appears twice.
+**Step 2: Write the self-test for the summarizer.** The verdicts decide a product flag, so the code that computes them gets its own test. It writes synthetic runs with the real `record_case` and checks five behaviours: all pass, one gate fails, a case is missing, a case appears twice, and a DGX Spark run goes to `results/spark/` and nowhere else.
 
 `hack/spikes/visibility/selftest.sh`:
 
@@ -2614,8 +2897,9 @@ check() { # NAME GOT WANT
 }
 verdicts() { jq -c '[.complete, .verdict.visibility, .verdict.shadowSemantics, .verdict.probe]' "$RESULTS_DIR/cilium-1.20.json"; }
 
-jq -n '{cilium: "1.20.5", ciliumMinor: 20, kubernetes: "v1.33.4", kind: "v0.30.0", nodeImage: "n",
-	hubbleCLI: "v1.20.4", agnhost: "a", date: "2026-12-02T00:00:00Z"}' >"$RUN_DIR/env.json"
+jq -n '{target: "kind", cilium: "1.20.5", ciliumMinor: 20, kubernetes: "v1.33.4", kind: "v0.30.0",
+	nodeImage: "n", nodes: 3, nodeArch: "arm64", kernel: "k", ciliumImage: "c", hubbleCLI: "v1.20.4",
+	agnhost: "a", date: "2026-12-02T00:00:00Z"}' >"$RUN_DIR/env.json"
 : >"$RUN_DIR/recorded.jsonl"
 write_cases() { # VISIBILITY_SCOPE_PASS: writes every required case, all passing except A1.scope as given
 	: >"$RUN_DIR/cases.jsonl"
@@ -2660,6 +2944,18 @@ record_case A0.baseline visibility gate e o true 2>/dev/null
 if summ; then check duplicate-fails summarize-passed summarize-failed; else check duplicate-fails summarize-failed summarize-failed; fi
 check duplicate-keeps-old-results "$(sha256 "$RESULTS_DIR/cilium-1.20.json")" "$before"
 
+# A DGX Spark run (T12) lands in results/spark/ and never in results/, where
+# it would decide VisibilityTested.
+exists() { if [[ -e "$1" ]]; then echo yes; else echo no; fi; }
+write_cases true
+cp "$RUN_DIR/env.json" "$dir/env-kind.json"
+jq '.target = "spark" | .cilium = "1.18.17" | .ciliumMinor = 18 | .kind = null | .nodeImage = null | .nodes = 1' \
+	"$dir/env-kind.json" >"$RUN_DIR/env.json"
+"$SPIKE_DIR/summarize.sh" 18 "$RUN_DIR" >/dev/null 2>&1 || true
+check spark-results-dir "spark=$(exists "$RESULTS_DIR/spark/cilium-1.18.json") results=$(exists "$RESULTS_DIR/cilium-1.18.json")" \
+	"spark=yes results=no"
+cp "$dir/env-kind.json" "$RUN_DIR/env.json"
+
 ((fails == 0)) || die "selftest: $fails check(s) failed"
 log "selftest passed"
 ```
@@ -2679,10 +2975,13 @@ Expected (timestamps differ):
 10:40:01 selftest missing-case: ok
 10:40:02 selftest duplicate-fails: ok
 10:40:02 selftest duplicate-keeps-old-results: ok
+10:40:02 selftest spark-results-dir: ok
 10:40:02 selftest passed
 ```
 
 Prove the self-test can fail. In `summarize.sh`, change `visibility: (($missing | length == 0) and passed("visibility")),` to `visibility: passed("visibility"),` and rerun it. Expected: `selftest missing-case: got [false,true,false,false], want [false,false,false,false]` and `FATAL: selftest: 1 check(s) failed`. Undo the change (the line must read exactly as in Step 1 again) and rerun: `selftest passed`.
+
+Then change `spark) RESULTS_DIR="$RESULTS_DIR/spark" ;;` to `spark) ;;` and rerun. Expected: `selftest spark-results-dir: got spark=no results=yes, want spark=yes results=no` and `FATAL: selftest: 1 check(s) failed`. Undo it and rerun: `selftest passed`.
 
 **Step 4: Write the full-run script.**
 
@@ -2696,6 +2995,7 @@ Prove the self-test can fail. In `summarize.sh`, change `visibility: (($missing 
 # KEEP_CLUSTER=1 keeps the cluster after a successful run as well.
 source "$(dirname "$0")/lib.sh"
 [[ $# -eq 1 ]] || die "usage: $0 18|19|20"
+[[ "$SPIKE_TARGET" == kind ]] || die "run.sh creates kind clusters; use run-spark.sh for the DGX Spark"
 use_minor "$1"
 RUN_DIR="$STATE_DIR/runs/1.$MINOR-$(date -u +%Y%m%dT%H%M%SZ)"
 export RUN_DIR
@@ -2806,7 +3106,8 @@ port matched.
 1. Add `CILIUM_<minor>` and `CILIUM_<minor>_CHART_DIGEST` to `versions.env` (the digest is
    the `Digest:` line that `helm pull oci://quay.io/cilium/charts/cilium --version X`
    prints) and a line for the minor in `use_minor` in `lib.sh`. If that minor does not
-   support Kubernetes 1.33, give it its own node image first.
+   support Kubernetes 1.33, the Kubernetes floor, give it its own node image first and say
+   in RESULTS.md that its run is not on the floor.
 2. Add the minor to the `cluster.sh` and `run.sh` usage text, then run
    `hack/spikes/visibility/run.sh <minor>` and commit `results/cilium-1.<minor>.*`.
 3. Set `VisibilityTested[<minor>]` in `internal/nomoinfo/visibility.go` to what the results
@@ -2819,50 +3120,59 @@ port matched.
 # Visibility spike results
 
 Plan: `docs/plans/2026-12-01-m0-10-visibility-spike.md` (M0.10). Raw results:
-`results/cilium-1.<minor>.json` and `.md`. Copy every value from those files; never write
-a number or verdict that is not there.
+`results/cilium-1.<minor>.json` and `.md` for the kind runs, `results/spark/cilium-1.18.json`
+and `.md` for the optional DGX Spark run. Copy every value from those files; never write a
+number or verdict that is not there.
 
 Status: TEMPLATE. Task M0.10-T10 fills it in and replaces this line with the date.
 
 ## Runs
 
-| Cilium | Kubernetes | Run (UTC) | Complete | visibility | shadowSemantics | probe |
-|---|---|---|---|---|---|---|
-| 1.18.17 | | | | | | |
-| 1.19.11 | | | | | | |
-| 1.20.5 | | | | | | |
+Every run is on the Kubernetes floor, 1.33 (design §16.3 item 1). The kind runs decide
+`VisibilityTested`; the DGX Spark row is the real arm64 floor cluster and decides nothing on
+its own (D12).
+
+| Run | Cilium | Kubernetes | Cluster | Date (UTC) | Complete | visibility | shadowSemantics | probe |
+|---|---|---|---|---|---|---|---|---|
+| 1.18 | 1.18.17 | | | | | | | |
+| 1.19 | 1.19.11 | | | | | | | |
+| 1.20 | 1.20.5 | | | | | | | |
+| spark-1.18 | 1.18.17 | | DGX Spark (arm64 floor) | | | | | |
+
+If T12 did not run, write "not run" and why in the Spark row's Date cell, and leave its other
+cells empty.
 
 ## Gate and control cases that failed
 
-| Minor | Case | Expected | Observed |
+| Run | Case | Expected | Observed |
 |---|---|---|---|
 | | | | |
 
-Write "none" in the first row when every gate and control passed on every minor.
+Write "none" in the first row when every gate and control passed on every run.
 
 ## Recorded facts
 
-| Fact | 1.18 | 1.19 | 1.20 |
-|---|---|---|---|
-| A0.verdictsWithoutPolicy | | | |
-| A1.validSeconds | | | |
-| A1.firstVerdictSeconds | | | |
-| A1.verdictCount | | | |
-| A1.matchTypes | | | |
-| A1.ingressAllowedBy | | | |
-| A1.egressAllowedBy | | | |
-| A1.policyLog | | | |
-| A3.deniedVerdicts | | | |
-| B1.widening.seconds | | | |
-| B1.allowedBy | | | |
-| B1.policyLog | | | |
-| B4.overlap (observed) and B4.overlapBypass | | | |
-| B5.l3-only (observed) and B5.l3OnlyBypass | | | |
-| B7.default-allow-l7 (observed) and B7.proxied | | | |
-| C1.selectSeconds | | | |
-| C2.validSeconds | | | |
-| C3.validSeconds and C3.message | | | |
-| C4.validSeconds | | | |
+| Fact | 1.18 | 1.19 | 1.20 | 1.18 on the DGX Spark (arm64 floor) |
+|---|---|---|---|---|
+| A0.verdictsWithoutPolicy | | | | |
+| A1.validSeconds | | | | |
+| A1.firstVerdictSeconds | | | | |
+| A1.verdictCount | | | | |
+| A1.matchTypes | | | | |
+| A1.ingressAllowedBy | | | | |
+| A1.egressAllowedBy | | | | |
+| A1.policyLog | | | | |
+| A3.deniedVerdicts | | | | |
+| B1.widening.seconds | | | | |
+| B1.allowedBy | | | | |
+| B1.policyLog | | | | |
+| B4.overlap (observed) and B4.overlapBypass | | | | |
+| B5.l3-only (observed) and B5.l3OnlyBypass | | | | |
+| B7.default-allow-l7 (observed) and B7.proxied | | | | |
+| C1.selectSeconds | | | | |
+| C2.validSeconds | | | | |
+| C3.validSeconds and C3.message | | | | |
+| C4.validSeconds | | | | |
 
 ## Decisions
 
@@ -2872,15 +3182,16 @@ Fill the Outcome column with what the rule gives, citing the minor and case.
 |---|---|---|---|
 | D1 | Is the visibility candidate safe and useful on minor m? (A) | `verdict.visibility` true: `VisibilityTested[m] = true` (T9), so nomothetes-info reports `visibilityTested: true` and M1's `observe enable` runs on m. False: the flag stays false and `observe enable` refuses m unless the human gives `--accept untested` (design §6, §16.2 item 7). | |
 | D2 | What if visibility fails everywhere? | If `verdict.visibility` is false on all three minors, M1 does not ship `observe enable` as designed: it builds the opt-in NEW-trace subscription that design §8 walkthrough 2 names as the fallback, and the owner revisits §16.2 item 7. | |
-| D3 | Must `observe enable` check `enable-non-default-deny-policies`? (A3) | A3.negative-control passing shows the visibility candidate becomes deny-all when the setting is off. Then M1's `observe enable` refuses unless `nomoinfo.CiliumConfig.ShadowSafe()` is true, like M0.03's `ShadowUnsafe` (DESIGN DEVIATION). If A3 did not flip on a minor, the visibility verdict there is false (the harness could not see a flip); investigate before trusting any shadow evidence on that minor. | |
+| D3 | Must `observe enable` check `enable-non-default-deny-policies`? (A3) | A3.negative-control passing shows the visibility candidate becomes deny-all when the setting is off. Then M1's `observe enable` refuses unless `nomoinfo.CiliumConfig.ShadowSafe()` is true (DESIGN DEVIATION), and A3 is the evidence for design §16.3 item 8: M0.03's `ShadowUnsafe` deletes existing candidate children, `nmt-visibility` included, when the setting is false, missing or unreadable. A3 shows the false case; a missing or unreadable setting counts as unsafe too, because the operator cannot show that a candidate would stay non-enforcing. If A3 did not flip on a minor, the visibility verdict there is false (the harness could not see a flip); investigate before trusting any shadow evidence on that minor. | |
 | D4 | How does Hubble credit a visibility verdict? (A1 facts) | M2's would-drop rule (design §6: FORWARDED, match `all`, `allowed_by` empty or only the synthesized allow-any rule) must accept exactly the recorded `A1.matchTypes`, `A1.ingressAllowedBy` and `A1.egressAllowedBy` per minor. If `A1.policyLog` lacks `nmt:c:`, M2 must not use the log value to recognise visibility verdicts; it keys on the endpoint and the reserved MP name, as design §6 says. | |
 | D5 | Is widening real? (B1, B2) | Both pass: M0.06's CNP-011 (consent `widening`) and its rule that same-type L7 rules combine (widening, not bypass) stay. A failure on a minor means principle 5 overstates widening there; CNP-011 stays (conservative) unless the owner narrows it. | |
 | D6 | Is l7-bypass real for L4-only and DNS `*`? (B3, B6) | Both pass: M0.06's CNP-009 (consent `l7-bypass`) stays. A failure on a minor means CNP-009 over-reports there; it stays (conservative) unless the owner narrows it. | |
 | D7 | Does an overlapping selector bypass L7? (B4) | `bypass` on every minor: M0.06's peer-overlap rule stands. `filtered` on a minor: M0.06 may narrow l7-bypass to identical selectors on that minor (optional follow-up; the current rule is safe). `unknown` (the candidate never took effect): keep the current rule and rerun `exp-b.sh` on that minor before deciding. | |
 | D8 | Does an L3-only allow bypass L7? (B5) | `filtered` on every minor: M0.06 T11 may stop counting L3-only allows in `bypassPorts` (follow-up). `bypass` or `unknown` on any minor: keep counting them. Either way, M0.09's `TestCandidateL7Bypass` L3-only subtest then asserts the recorded result per minor instead of logging it; if its logs disagree with B5, rerun both before deciding. | |
-| D9 | Does verbatim first-policy L7 drop or proxy traffic? (B7) | Every request 200 on every minor confirms the L7 allow-all on endpoints that are not default-deny (since 1.18.0). `B7.proxied` true confirms the traffic goes through Envoy. Both feed M0.02 open question 1 (reduce first-policy L7 or keep it verbatim); the owner decides. | |
+| D9 | Does verbatim first-policy L7 drop or proxy traffic? (B7) | Design §16.3 item 7 already keeps the first-policy L4 and DNS `*` reduction, so B7 only records the evidence for it. Every request 200 on every minor confirms the L7 allow-all on endpoints that are not default-deny (since 1.18.0): verbatim L7 would not filter. `B7.proxied` true confirms the traffic would still go through Envoy: the proxy cost the reduction avoids. If B7 shows drops or no proxying on some minor, add a follow-up for the owner; the reduction stays unless the owner changes §16.3 item 7. | |
 | D10 | Is the probe sound? (C) | `verdict.probe` true on every minor: M0.02's `Probe` and M0.03's probe flow stand; M0.09 keeps the regression test (design §11). False on any minor: **M0 release blocker.** M0.03 must not trust probe results on that minor until M0.02 redesigns the unsatisfiable selector and this spike passes again. | |
-| D11 | Are the timeouts and windows long enough? (timings) | Any `validSeconds` above 60: keep M0.03's 2-minute probe timeout and note the margin; above 100: raise it. Any policy change taking effect later than 8 s (`B1.widening.seconds`, `B1.revert.seconds`, `B3.revert.seconds`, `B6.dns-bypass.seconds`, `B6.revert.seconds`): M1 must widen the 10-second transition window (design §4). | |
+| D11 | Are the timeouts and windows long enough? (timings) | A probe that times out holds the update (`Accepted=Unknown Pending`, retried; design §16.3 item 2), so a short timeout delays updates but never lets one through unvalidated. Any `validSeconds` above 60: keep M0.03's 2-minute probe timeout and note the margin; above 100: raise it. Any policy change taking effect later than 8 s (`B1.widening.seconds`, `B1.revert.seconds`, `B3.revert.seconds`, `B6.dns-bypass.seconds`, `B6.revert.seconds`): M1 must widen the 10-second transition window (design §4). A Spark timing over these limits does not change this outcome on its own (D12), but it goes to the owner as a follow-up, because the floor cluster is a supported cluster. | |
+| D12 | Does the arm64 floor cluster agree? (T12, the DGX Spark) | The Spark row never changes a verdict, `VisibilityTested` or another decision's outcome on its own (design §16.3 item 1: the Spark gates nothing; `results/spark/` is never read by the nomoinfo test). Each Spark verdict that matches kind 1.18 confirms that result on k3s, arm64 hardware, one node and kube-proxy replacement. A Spark gate that fails while its controls pass and kind 1.18 passes it is a finding: rerun `run-spark.sh` once, keep both run directories, and add a follow-up for the owner; for a probe gate (C2 to C4), tell the owner at once, because D10 applies to the floor if the owner judges it real. A failed Spark control means the Spark's setup is wrong: a follow-up for M0.09. Not run: say why in the Runs table. | |
 
 ## Follow-ups
 
@@ -2902,7 +3213,9 @@ summarize.sh turns one run into results/cilium-1.MINOR.json and .md
 with three verdicts (visibility, shadowSemantics, probe), each true
 only for a complete run whose gate and control cases all passed.
 selftest.sh checks it offline. run.sh runs the whole spike for one
-minor on a fresh cluster. Add the README and the RESULTS.md template.
+minor on a fresh kind cluster. A DGX Spark run goes to results/spark/,
+which never decides VisibilityTested. Add the README and the
+RESULTS.md template, with a column for the arm64 floor cluster.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -2988,7 +3301,7 @@ EOF
 
 ### M0.10-T9: Set VisibilityTested from the results
 
-This is the product change, so it is test-first. The test makes the table follow the committed results in both directions: a passing minor must be listed, and a minor can be listed only with a passing, complete results file. Nobody can flip a minor to tested by hand.
+This is the product change, so it is test-first. The test makes the table follow the committed results in both directions: a passing minor must be listed, and a minor can be listed only with a passing, complete results file. Nobody can flip a minor to tested by hand. Only the kind results in `results/` count: `TestReadSpikeResults` also proves that a DGX Spark result in `results/spark/` (T12) is never read, because the Spark gates nothing (design §16.3 item 1).
 
 **Files:**
 - Create: `internal/nomoinfo/visibility_test.go`
@@ -3108,6 +3421,12 @@ func TestReadSpikeResults(t *testing.T) {
 	write("cilium-1.19.json", `{"schema":"nomothetes.io/spike/visibility/v1","ciliumMinor":19,"complete":false,"verdict":{"visibility":true}}`)
 	write("cilium-1.20.json", `{"schema":"nomothetes.io/spike/visibility/v1","ciliumMinor":20,"complete":true,"verdict":{"visibility":false}}`)
 	write("cilium-1.20.md", "not read")
+	// A DGX Spark run (results/spark/, M0.10-T12) never decides the flag:
+	// design §16.3 item 1 says the Spark gates nothing.
+	if err := os.Mkdir(filepath.Join(dir, "spark"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write("spark/cilium-1.18.json", `{"schema":"nomothetes.io/spike/visibility/v1","ciliumMinor":18,"complete":true,"verdict":{"visibility":false}}`)
 	got := readSpikeResults(t, dir)
 	want := map[int]bool{18: true, 19: false, 20: false}
 	if len(got) != len(want) {
@@ -3166,7 +3485,8 @@ package nomoinfo
 //
 // A minor is true only when hack/spikes/visibility/results/cilium-1.<minor>.json
 // records a complete run whose visibility verdict passed;
-// TestVisibilityTestedMatchesSpikeResults enforces that. A minor that is not
+// TestVisibilityTestedMatchesSpikeResults enforces that. A DGX Spark run in
+// results/spark/ never counts (design section 16.3 item 1). A minor that is not
 // listed, such as a new Cilium release, is untested, so `nomo observe enable`
 // (M1) refuses it unless the human gives --accept untested (design section 6).
 var VisibilityTested = map[int]bool{
@@ -3288,33 +3608,39 @@ If some minors failed, list them in the body ("Cilium 1.18 is not marked: see RE
 **Files:**
 - Modify: `hack/spikes/visibility/RESULTS.md`
 
-**Step 1: Print the values to copy.**
+**Step 1: Print the values to copy.** The loops read the three kind results and, if T12 ran, the DGX Spark result; a run that is missing prints `missing:` and is skipped.
 
 ```bash
 R=hack/spikes/visibility/results
-for m in 18 19 20; do
-  jq -r '"| \(.env.cilium) | \(.env.kubernetes) | \(.env.date) | \(.complete) | \(.verdict.visibility) | \(.verdict.shadowSemantics) | \(.verdict.probe) |"' "$R/cilium-1.$m.json"
+for f in $R/cilium-1.18.json $R/cilium-1.19.json $R/cilium-1.20.json $R/spark/cilium-1.18.json; do
+  if [ ! -f "$f" ]; then echo "missing: $f"; continue; fi
+  jq -r '(if .env.target == "spark" then "spark-1.\(.ciliumMinor)" else "1.\(.ciliumMinor)" end) as $run
+    | (if .env.target == "spark" then "DGX Spark: k3s, \(.env.nodes) \(.env.nodeArch) node" else "kind \(.env.kind), \(.env.nodes) \(.env.nodeArch) nodes" end) as $cluster
+    | "| \($run) | \(.env.cilium) | \(.env.kubernetes) | \($cluster) | \(.env.date) | \(.complete) | \(.verdict.visibility) | \(.verdict.shadowSemantics) | \(.verdict.probe) |"' "$f"
 done
-for m in 18 19 20; do
-  jq -r --arg m "$m" '.cases[] | select(.kind != "record" and .pass == false) | "| 1.\($m) | \(.id) | \(.expected) | \(.observed) |"' "$R/cilium-1.$m.json"
+for f in $R/cilium-1.18.json $R/cilium-1.19.json $R/cilium-1.20.json $R/spark/cilium-1.18.json; do
+  if [ ! -f "$f" ]; then continue; fi
+  jq -r '(if .env.target == "spark" then "spark-1.\(.ciliumMinor)" else "1.\(.ciliumMinor)" end) as $run
+    | .cases[] | select(.kind != "record" and .pass == false) | "| \($run) | \(.id) | \(.expected) | \(.observed) |"' "$f"
 done
-for m in 18 19 20; do
-  echo "== 1.$m"
-  jq -r '.recorded | to_entries[] | "\(.key)\t\(.value | tojson)"' "$R/cilium-1.$m.json"
-  jq -r '.cases[] | select(.kind == "record") | "\(.id)\t\(.observed)"' "$R/cilium-1.$m.json"
+for f in $R/cilium-1.18.json $R/cilium-1.19.json $R/cilium-1.20.json $R/spark/cilium-1.18.json; do
+  if [ ! -f "$f" ]; then continue; fi
+  echo "== $f"
+  jq -r '.recorded | to_entries[] | "\(.key)\t\(.value | tojson)"' "$f"
+  jq -r '.cases[] | select(.kind == "record") | "\(.id)\t\(.observed)"' "$f"
 done
 ```
 
-**Step 2: Fill in RESULTS.md.** Replace the status line with `Status: filled in on <date> from the three results files.` Paste the Runs rows and the failed-case rows (or "none"). Fill the Recorded facts table from the third loop. For each decision D1 to D11, write the outcome the rule gives, naming the minors and cases, for example `D8: B5.l3OnlyBypass is "bypass" on 1.18, 1.19 and 1.20, so M0.06 keeps counting L3-only allows.` Under Follow-ups, add one line per action the outcomes create, with its owner (for example `- [ ] M0.06: narrow l7-bypass to identical selectors on 1.18 (D7)`), or "none".
+**Step 2: Fill in RESULTS.md.** Replace the status line with `Status: filled in on <date> from the results files.` Paste the Runs rows and the failed-case rows (or "none"). If T12 did not run, write `not run: <why>` in the Date cell of the `spark-1.18` row (for example `not run: the Spark was down during the time box`). Fill the Recorded facts table from the third loop, with the Spark values in the last column (or "not run"). For each decision D1 to D12, write the outcome the rule gives, naming the runs and cases, for example `D8: B5.l3OnlyBypass is "bypass" on 1.18, 1.19 and 1.20, so M0.06 keeps counting L3-only allows.` or `D12: the Spark agrees with kind 1.18 on every gate and control.` Under Follow-ups, add one line per action the outcomes create, with its owner (for example `- [ ] M0.06: narrow l7-bypass to identical selectors on 1.18 (D7)`), or "none".
 
-**Step 3: Check that RESULTS.md agrees with the code.** Every minor whose visibility cell says `true` must be in `VisibilityTested`:
+**Step 3: Check that RESULTS.md agrees with the code.** Every kind minor whose visibility cell says `true` must be in `VisibilityTested`, and the Spark row must not matter:
 
 ```bash
-grep -E '^\| 1\.(18|19|20)\.' hack/spikes/visibility/RESULTS.md | head -n 3
+grep -E '^\| 1\.(18|19|20) \| 1\.(18|19|20)\.' hack/spikes/visibility/RESULTS.md
 grep -E '^[[:space:]]+[0-9]+: true,' internal/nomoinfo/visibility.go
 ```
 
-Expected: the minors marked `true` in the fifth column of the first output are exactly the minors in the second.
+Expected: three kind rows, and the minors marked `true` in their seventh column (visibility) are exactly the minors in the second output. The `spark-1.18` row does not match the first pattern: it never counts.
 
 **Step 4: Commit.**
 
@@ -3323,9 +3649,9 @@ git add hack/spikes/visibility/RESULTS.md
 git commit -F - <<'EOF'
 docs(spike): record the visibility spike results and decisions
 
-Fill RESULTS.md from the three results files: verdicts per Cilium
-minor, failed cases, recorded facts, the outcome of decisions D1 to
-D11 and the follow-ups they create.
+Fill RESULTS.md from the three kind results files and, if it ran, the
+DGX Spark floor run: verdicts per run, failed cases, recorded facts,
+the outcome of decisions D1 to D12 and the follow-ups they create.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -3340,6 +3666,8 @@ EOF
 ```bash
 hack/spikes/visibility/selftest.sh
 for f in hack/spikes/visibility/*.sh; do /bin/bash -n "$f" || echo "FAIL $f"; done
+SC=bin/shellcheck-v0.11.0; [ -x "$SC" ] || SC=shellcheck
+"$SC" --external-sources --source-path=SCRIPTDIR hack/spikes/visibility/*.sh && echo "shellcheck clean"
 make fmt-check
 make lint
 make test
@@ -3350,7 +3678,8 @@ git status --porcelain
 ```
 
 Expected:
-- `selftest passed`; the `for` loop prints nothing; `make fmt-check` prints nothing; `make lint` ends with `0 issues.`; `make test` passes.
+- `selftest passed`; the `for` loop prints nothing; `shellcheck clean` (v0.11.0, as in T1 step 5, over all nine scripts); `make fmt-check` prints nothing; `make lint` ends with `0 issues.`; `make test` passes.
+- If the shellcheck line prints `shellcheck: command not found`: once M0.09-T14 has merged, `make shellcheck` installs `bin/shellcheck-v0.11.0` (and checks these scripts too), so run it and then this line again; before that, note in the pull request that M0.09-T14 will check them.
 - `k8s.io/api v0.37.3` and `sigs.k8s.io/controller-runtime v0.25.3`.
 - The `git diff --stat` against the commit recorded in T1 step 1 prints nothing: the spike added no dependency.
 - `no spike clusters`.
@@ -3370,7 +3699,233 @@ registry.k8s.io/e2e-test-images/agnhost:2.66.1@sha256:6e2eef87d0dc77e070a7549bc5
 
 A second line (for example `agnhost:2.61@sha256:101f3357...`) means M0.09 has not moved to the shared pin yet. Do not change `versions.env`: the results were measured with 2.66.1. Tell the owner, so M0.09 adopts this reference.
 
-**Step 3: Nothing to commit.** If Step 1 or Step 2 found a problem, fix it in the task that owns the file and commit there.
+**Step 3: Check that every run is on the Kubernetes floor.** The floor is `version.KubernetesFloor` (M0.01-T29; design §16.3 item 1). The kind node image and the Spark's k3s must be on that minor, and so must every committed result.
+
+```bash
+grep -E '^[[:space:]]*KubernetesFloor = ' internal/version/floor.go
+bash -c 'source hack/spikes/visibility/versions.env; k="${KIND_NODE_IMAGE#*:v}"; s="${SPARK_K3S_VERSION#v}"; echo "kind=${k%.*@*} spark=${s%.*}"'
+R=hack/spikes/visibility/results
+for f in $R/cilium-1.18.json $R/cilium-1.19.json $R/cilium-1.20.json $R/spark/cilium-1.18.json; do
+  if [ -f "$f" ]; then jq -r '"\(.env.target // "kind") \(.env.kubernetes)"' "$f"; fi
+done | sort -u
+grep -h -E '^(SPARK_K3S_VERSION|K3S_VERSION)=' hack/spikes/visibility/versions.env hack/spark/spark.env 2>/dev/null | sed 's/^[A-Z0-9_]*=//' | sort -u
+```
+
+Expected (the `spark` line only if T12 ran):
+
+```text
+	KubernetesFloor = "1.33"
+kind=1.33 spark=1.33
+kind v1.33.4
+spark v1.33.13+k3s2
+v1.33.13+k3s2
+```
+
+The last line is the Spark's k3s version as `versions.env` and M0.09's `hack/spark/spark.env` pin it; two lines there mean they disagree, and the one M0.09 runs wins (change `versions.env` in a dedicated commit and rerun T12). If the floor has moved, the spike no longer runs on it: give `versions.env` a node image and Spark version on the new floor in a dedicated commit, and rerun every minor.
+
+**Step 4: If T12 ran, check that the Spark was left clean.** `run-spark.sh` removes the spike's namespaces and restores `cilium-config`; this confirms it, through M0.09's tunnel as in T12 step 5.
+
+```bash
+bash -c 'source hack/spark/lib.sh; require_spark; tunnel_up
+  k() { kubectl --kubeconfig "$KUBECONFIG_PATH" --context "$SPARK_CONTEXT" "$@"; }
+  k get namespaces spike-vis spike-peer spike-shadow spike-probe --ignore-not-found
+  k get ccnp probe-cluster-nmt-probe --ignore-not-found
+  k -n kube-system get configmap cilium-config -o json | jq -r ".data[\"enable-non-default-deny-policies\"]"'
+```
+
+Expected: nothing from the first two commands, then `true`. Otherwise run T12 step 6's command with `run-spark.sh clean` in place of `run-spark.sh`. If the Spark is down, note it and check when it is back.
+
+**Step 5: Nothing to commit.** If Step 1 to Step 4 found a problem, fix it in the task that owns the file and commit there.
+
+### M0.10-T12: Optional: the spike on the DGX Spark floor cluster
+
+**Runs after T8 and before T10** (see "Task order"); it may come before or after T9. Steps 1 to 4 need no Spark and take about 15 minutes; do them in any case, so the tooling exists for later reruns (design §12). Steps 5 to 8 need the Spark and are the first thing to cut from the time box. If they are cut, or the Spark stays down, T10 writes "not run" in the Spark row.
+
+**Why.** Design §11 and §12 name the DGX Spark as the cluster where the floor is tested for real, and §11 says it "needs Relay for the visibility spike". The kind runs already use Kubernetes 1.33, the floor, so this run adds what kind cannot: k3s, arm64 hardware with its own kernel, one node, Cilium's kube-proxy replacement with socket LB (the Spark's listed k3s server flags do not disable k3s's own kube-proxy), a VXLAN tunnel, and M0.09's Cilium values. It decides nothing on its own (design §16.3 item 1; decision D12).
+
+**The Spark already runs the floor.** It was rebuilt as the floor cluster on 2026-12-03, with the owner's go-ahead, and checked afterwards: hostname `spark-5343`, arm64, single-node k3s v1.33.13+k3s2 with the same server flags as before (appendix), Cilium 1.18.17 installed by Helm from the chart `cilium/cilium` with M0.09's values, Hubble Relay on, no Tetragon and no Nomothetes. The node was Ready; `cilium status` reported OK for Cilium, the operator, the Envoy DaemonSet and Hubble Relay; and a CiliumNetworkPolicy got `Valid=True` in `status.conditions`, the condition experiment C reads. So T12 needs no rebuild and no M0.09 run first. Step 5 checks that the Spark is still in that state, and `spark_checks` checks it again before every experiment.
+
+**What it needs from M0.09** (its Spark scripts, M0.09-T17, `hack/spark/`): a kubeconfig file on the workstation that reaches the Spark's API server, with the Spark as its context, while a tunnel is open; Hubble Relay left on (it is on after the rebuild); Nomothetes uninstalled from the Spark (the rebuild left none, but M0.09-T18's e2e runs install the chart and leave it installed); and no M0.09 run there while this task runs. `spark_checks` refuses to start otherwise. M0.09-T17's `hack/spark/lib.sh` provides `require_spark` (it asks the machine over SSH whether it is the Spark), and `tunnel_up` writes `bin/spark/kubeconfig` (variable `KUBECONFIG_PATH`, context `$SPARK_CONTEXT`, `nomo-spark`) and holds an SSH tunnel to the API server until the calling shell exits; steps 5 and 6 use those names, which were checked against the final M0.09 plan (open question 6). `run-spark.sh` itself never uses SSH and never changes the Spark's Helm releases.
+
+**Files:**
+- Create: `hack/spikes/visibility/run-spark.sh`
+- Modify: `hack/spikes/visibility/README.md` (one new section)
+- Create (by running, optional): `hack/spikes/visibility/results/spark/cilium-1.18.json`, `hack/spikes/visibility/results/spark/cilium-1.18.md`
+
+**Step 1: Write the Spark run script.** It is `run.sh` without the cluster: the Spark already exists, so it checks the arguments and the kubeconfig before anything else, runs the three experiments into one run directory (each one runs `spark_checks` first), summarizes into `results/spark/` and cleans up.
+
+`hack/spikes/visibility/run-spark.sh`:
+
+```bash
+#!/usr/bin/env bash
+# run-spark.sh [clean]: the whole spike on the DGX Spark floor cluster (design
+# section 16.3 item 1): experiments A, B and C in one run directory, results in
+# results/spark/, then cleanup. The Spark is single-node k3s on the Kubernetes
+# floor with Cilium 1.18 and Hubble Relay, on arm64. M0.09 sets it up and
+# writes its kubeconfig, which SPARK_KUBECONFIG must name. The spike changes
+# nothing there but its own namespaces and policies and A3's temporary
+# cilium-config change. On any failure it stops and keeps the spike
+# namespaces for debugging; "run-spark.sh clean" removes them.
+# KEEP_SPIKE=1 keeps them after a successful run as well.
+export SPIKE_TARGET=spark
+source "$(dirname "$0")/lib.sh"
+case "${1:-run}" in
+run | clean) ;;
+*) die "usage: $0 [clean]" ;;
+esac
+[[ $# -le 1 ]] || die "usage: $0 [clean]"
+use_minor "$SPARK_CILIUM_MINOR"
+need kubectl jq
+spark_context
+if [[ "${1:-run}" == clean ]]; then
+	spark_clean
+	exit 0
+fi
+RUN_DIR="$STATE_DIR/runs/$RUN_PREFIX-$(date -u +%Y%m%dT%H%M%SZ)"
+export RUN_DIR
+mkdir -p "$RUN_DIR"
+log "run directory: $RUN_DIR"
+"$SPIKE_DIR/exp-a.sh" "$MINOR"
+"$SPIKE_DIR/exp-b.sh" "$MINOR"
+"$SPIKE_DIR/exp-c.sh" "$MINOR"
+"$SPIKE_DIR/summarize.sh" "$MINOR" "$RUN_DIR"
+if [[ "${KEEP_SPIKE:-0}" != 1 ]]; then
+	spark_clean
+fi
+```
+
+**Step 2: Check it offline.** None of these reaches the Spark.
+
+```bash
+chmod +x hack/spikes/visibility/run-spark.sh
+/bin/bash -n hack/spikes/visibility/run-spark.sh && echo ok
+env -u SPARK_KUBECONFIG hack/spikes/visibility/run-spark.sh; echo "exit=$?"
+hack/spikes/visibility/run-spark.sh now; echo "exit=$?"
+SPIKE_TARGET=spark hack/spikes/visibility/run.sh 18; echo "exit=$?"
+```
+
+Expected (the timestamps differ):
+
+```text
+ok
+10:00:00 FATAL: set SPARK_KUBECONFIG to the DGX Spark kubeconfig that M0.09's Spark scripts write
+exit=1
+10:00:00 FATAL: usage: hack/spikes/visibility/run-spark.sh [clean]
+exit=1
+10:00:00 FATAL: run.sh creates kind clusters; use run-spark.sh for the DGX Spark
+exit=1
+```
+
+**Step 3: Document the Spark run.** In `hack/spikes/visibility/README.md`, add this section between "Run it" and "Read the results":
+
+````markdown
+## DGX Spark floor run (optional)
+
+The DGX Spark is the real arm64 floor cluster (design §16.3 item 1): single-node k3s
+v1.33.13+k3s2 with Cilium 1.18.17 and Hubble Relay. M0.09 sets it up and keeps it. It
+reboots often and gates nothing: its results go to `results/spark/`, which never decides
+`VisibilityTested`.
+
+The spike needs only `SPARK_KUBECONFIG` (and, optionally, `SPARK_CONTEXT`). M0.09's
+`hack/spark/lib.sh` opens the SSH tunnel and writes that kubeconfig, and closes the tunnel
+when the shell exits:
+
+```bash
+bash -c 'source hack/spark/lib.sh; require_spark; tunnel_up
+  SPARK_KUBECONFIG="$KUBECONFIG_PATH" SPARK_CONTEXT="$SPARK_CONTEXT" hack/spikes/visibility/run-spark.sh'
+# after a failed run, the same with "run-spark.sh clean"
+```
+
+Before it changes anything, every experiment checks that the Spark runs the versions in
+`versions.env`, that Nomothetes is not installed there, and that no policy outside the spike
+relies on non-default-deny or carries `managed-by=nomothetes`. The spike then creates only its
+four namespaces and one CCNP, turns `enable-non-default-deny-policies` off and on again in
+experiment A3 (restarting the Cilium agent twice), and removes everything when it finishes.
+A run whose Hubble window has left the ring buffer stops with `FATAL`: rerun it when the Spark
+is quieter, or ask for a larger `hubble.eventBufferCapacity` in M0.09's Spark values.
+````
+
+**Step 4: Commit the tooling.**
+
+```bash
+for f in hack/spikes/visibility/*.sh; do /bin/bash -n "$f" || echo "FAIL $f"; done
+git add hack/spikes/visibility/run-spark.sh hack/spikes/visibility/README.md
+git commit -F - <<'EOF'
+chore(spike): run the visibility spike on the DGX Spark floor cluster
+
+run-spark.sh runs experiments A, B and C on the Spark (single-node k3s
+on the Kubernetes floor, Cilium 1.18, arm64), which M0.09 keeps. It
+checks the Spark before changing anything, writes results/spark/,
+which never decides VisibilityTested, and removes what it created.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+EOF
+```
+
+Expected: the `for` loop prints nothing.
+
+**Step 5: Reach the Spark (optional from here).** Make sure no M0.09 run is in progress on the Spark and that Nomothetes is not installed there (M0.09's e2e runs install it). Then look at it through M0.09's tunnel, which closes when the `bash -c` ends:
+
+```bash
+bash -c 'source hack/spark/lib.sh; require_spark; tunnel_up
+  k() { kubectl --kubeconfig "$KUBECONFIG_PATH" --context "$SPARK_CONTEXT" "$@"; }
+  k version -o json | jq -r .serverVersion.gitVersion
+  k get nodes -o json | jq -c "[.items[].status.nodeInfo | {architecture, kernelVersion}]"
+  k -n kube-system get deploy hubble-relay -o json | jq .status.readyReplicas
+  k get validatingadmissionpolicies -o name'
+```
+
+Expected, as the 2026-12-03 rebuild left the Spark: `v1.33.13+k3s2`; one node, `[{"architecture":"arm64","kernelVersion":"7.0...."}]`; `1` (Hubble Relay is ready); and no `nomothetes-*` VAP. If `require_spark` refuses or the Spark does not answer (it reboots often), wait for it; if it stays down for the rest of the time box, stop here and let T10 write "not run". If a `nomothetes-*` VAP is listed, an M0.09 e2e run installed Nomothetes since the rebuild: uninstall it first. Another k3s version or no ready Relay means the Spark changed since the rebuild: tell the owner, because only M0.09 rebuilds it (M0.09-T18 step 2, with the owner's go-ahead); T12 never does.
+
+**Step 6: Run it.** About 20 minutes, most of it the two agent restarts in A3. The tunnel stays open for the whole run.
+
+```bash
+bash -c 'source hack/spark/lib.sh; require_spark; tunnel_up
+  SPARK_KUBECONFIG="$KUBECONFIG_PATH" SPARK_CONTEXT="$SPARK_CONTEXT" hack/spikes/visibility/run-spark.sh' 2>&1 | tee bin/spike-visibility/run-spark.log
+```
+
+Expected: the experiment logs of T4 to T6, then:
+
+```text
+10:59:58 wrote <repo>/hack/spikes/visibility/results/spark/cilium-1.18.json and <repo>/hack/spikes/visibility/results/spark/cilium-1.18.md
+{"ciliumMinor":18,"complete":true,"verdict":{"visibility":true,"shadowSemantics":true,"probe":true}}
+11:00:31 the Spark is clean: spike namespaces deleted, enable-non-default-deny-policies=true
+```
+
+The verdict line is the hypothesis (as for kind 1.18: `B4.overlapBypass` may read `filtered` and `A1.ingressAllowedBy` may be empty). Whatever it says is the result. If the run stops early, it keeps the spike namespaces. By `FATAL` message:
+- `the Spark runs Kubernetes ..., not v1.33.13+k3s2` or `want one arm64 node`: the Spark is not the cluster `versions.env` describes. If M0.09 changed it on purpose, update `versions.env` in a dedicated commit (T11 step 3 checks it is still on the floor); otherwise tell the owner.
+- `Nomothetes is installed on the Spark`: an M0.09 e2e run installed it. Uninstall it (the Helm release removes its VAPs and operator; its CRDs may stay), then rerun. The spike never uninstalls it.
+- `policies outside the spike that A3 or clean_policies would change`: a CNP or CCNP elsewhere on the Spark relies on non-default-deny (a candidate, for example), or a Nomothetes-managed CCNP is left over. Tell the owner; never delete those policies.
+- `the Spark's cilium-config has ...` or `Hubble Relay is not ready`: M0.09's Cilium values differ from what the spike needs. A follow-up for M0.09.
+- `Hubble's ring buffer (N flows) no longer reaches back to ...`: the buffer turned over inside a window, so the window may hide drops. Rerun when the Spark is quieter; if it repeats, ask the owner to add `hubble.eventBufferCapacity=65535` to M0.09's Spark values. Never remove the check.
+- `curl did not run`, `dig did not run` or a kubectl connection error: the Spark or the tunnel went away. When it is back, run the Step 6 command with `run-spark.sh clean` in place of `run-spark.sh`, then Step 6 again. Never stitch a result together from two run directories.
+
+**Step 7: Read the result and compare it with kind 1.18.**
+
+```bash
+S=hack/spikes/visibility/results/spark/cilium-1.18.json
+jq -c '{complete, missing, verdict, env: (.env | {target, kubernetes, nodes, nodeArch})}' "$S"
+jq -r '.cases[] | select(.kind != "record") | "\(.id) \(.pass)"' hack/spikes/visibility/results/cilium-1.18.json >bin/spike-visibility/kind-18.pass
+jq -r '.cases[] | select(.kind != "record") | "\(.id) \(.pass)"' "$S" >bin/spike-visibility/spark-18.pass
+diff bin/spike-visibility/kind-18.pass bin/spike-visibility/spark-18.pass && echo "same gate and control results as kind 1.18"
+git status --porcelain hack/spikes/visibility/results/
+```
+
+Expected: `{"complete":true,"missing":[],"verdict":{"visibility":true,"shadowSemantics":true,"probe":true},"env":{"target":"spark","kubernetes":"v1.33.13+k3s2","nodes":1,"nodeArch":"arm64"}}`, then `same gate and control results as kind 1.18`, then only `?? hack/spikes/visibility/results/spark/`: the kind result is untouched. Read `results/spark/cilium-1.18.md` from top to bottom as well. A difference is a D12 finding: run `run-spark.sh` once more, keep both run directories under `bin/spike-visibility/runs/spark-1.18-*`, and never edit a result. If T9 has run, `go test ./internal/nomoinfo/` still passes: the Spark result is never read.
+
+**Step 8: Commit the result.** Commit only a complete run; an incomplete one (the Spark rebooted) is rerun, not committed.
+
+```bash
+git add hack/spikes/visibility/results/spark/cilium-1.18.json hack/spikes/visibility/results/spark/cilium-1.18.md
+git commit -F - <<'EOF'
+docs(spike): record the visibility spike on the DGX Spark floor cluster
+
+Cilium 1.18.17 on single-node k3s v1.33.13+k3s2, arm64. The result
+lives in results/spark/ and never decides VisibilityTested.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+EOF
+```
 
 ## Decisions this spike feeds
 
@@ -3380,25 +3935,28 @@ The full rules, with an Outcome column that T10 fills, are in `hack/spikes/visib
 |---|---|---|
 | D1 | `VisibilityTested`, nomothetes-info, M1 `observe enable`; design §6, §16.2 item 7 | Visibility verdict true per minor: the minor is tested. Otherwise `observe enable` refuses it unless `--accept untested`. |
 | D2 | M1 scope; design §8 walkthrough 2 | Visibility false on all minors: build the opt-in NEW-trace fallback instead; the owner revisits §16.2 item 7. |
-| D3 | M1 `observe enable`; M0.03 `ShadowUnsafe` | The A3 flip confirms that `observe enable` must refuse unless `ShadowSafe()` is true (DESIGN DEVIATION 1). |
+| D3 | M1 `observe enable`; M0.03 `ShadowUnsafe` (design §16.3 item 8) | The A3 flip confirms that `observe enable` must refuse unless `ShadowSafe()` is true (DESIGN DEVIATION 1), and is the evidence for the operator deleting candidates when the setting is false, missing or unreadable (A3 shows false; the other two count as unsafe because the operator cannot show a candidate would stay non-enforcing). |
 | D4 | M2 would-drop and attribution rules | Use the recorded match types, `allowed_by` shapes and `policy_log` per minor. |
 | D5 | M0.06 CNP-011 | Widening confirmed or not, per minor. |
 | D6 | M0.06 CNP-009 | L4-only and DNS-`*` bypass confirmed or not, per minor. |
 | D7 | M0.06 peer-overlap rule | Optional narrowing where an overlapping selector does not bypass. |
 | D8 | M0.06 T11 `bypassPorts` | Drop L3-only allows only if they never bypass. |
-| D9 | M0.02 open question 1 | Evidence on verbatim first-policy L7: drops (expected none) and proxying. |
+| D9 | M0.02 first-policy L7 reduction (design §16.3 item 7) | Records the evidence behind the decided reduction: verbatim first-policy L7 would not filter (expected) but would still be proxied. A surprise goes to the owner. |
 | D10 | M0.02 `Probe`, M0.03 probe flow, M0.09 regression | Probe verdict false on any minor is an M0 release blocker. |
-| D11 | M0.03 probe timeout; M1 transition window (design §4) | Raise them if the measured times come close. |
+| D11 | M0.03 probe timeout (a timed-out probe holds the update, design §16.3 item 2); M1 transition window (design §4) | Raise them if the measured times come close. |
+| D12 | Owner; M0.09's DGX Spark setup | The Spark row decides nothing on its own (design §16.3 item 1). Agreement with kind 1.18 confirms it on the real floor cluster; a gate that fails only there is a finding for the owner (a probe gate at once, since D10 may apply). |
 
 ## Done when
 
-- [ ] `hack/spikes/visibility/` holds every file listed under "What this work package produces", and `/bin/bash -n` passes for every script.
+- [ ] `hack/spikes/visibility/` holds every file listed under "What this work package produces", `/bin/bash -n` passes for every script, and shellcheck v0.11.0 with M0.09's options reports nothing on them (T1 step 5, T11 step 1).
 - [ ] `hack/spikes/visibility/selftest.sh` prints `selftest passed`, and it failed when `summarize.sh` was mutated (T7 step 3).
 - [ ] `results/cilium-1.18.json`, `cilium-1.19.json` and `cilium-1.20.json` (and their `.md`) are committed, each written by `run.sh` on a fresh cluster with the pinned versions (T8 step 2), each `complete: true`, or RESULTS.md explains why a minor has no complete run within the time box.
-- [ ] `VisibilityTested` lists exactly the minors with a complete, passing visibility verdict; `go test ./internal/nomoinfo/` passes and failed in both directions when a result was altered (T9 step 6).
-- [ ] RESULTS.md has the runs, every failed gate or control case (or "none"), the recorded facts, an outcome for each of D1 to D11, and the follow-ups.
-- [ ] If any probe verdict is false, the M0 release is blocked in writing (D10) and the owner has been told.
-- [ ] `make fmt-check`, `make lint` and `make test` pass; `go.mod` and `go.sum` are unchanged; no `nmt-vis-*` cluster is left running.
+- [ ] Every run is on the Kubernetes floor, 1.33 (T11 step 3).
+- [ ] `VisibilityTested` lists exactly the minors with a complete, passing kind visibility verdict; `go test ./internal/nomoinfo/` passes and failed in both directions when a result was altered (T9 step 6); a DGX Spark result is never read.
+- [ ] `run-spark.sh` is committed and its offline checks pass (T12 steps 1 to 4). Either `results/spark/cilium-1.18.json` (and `.md`) is committed from one complete `run-spark.sh` run (T12 steps 5 to 8), or the Spark row of RESULTS.md says "not run" and why.
+- [ ] RESULTS.md has the runs (the Spark row included), every failed gate or control case (or "none"), the recorded facts, an outcome for each of D1 to D12, and the follow-ups.
+- [ ] If any probe verdict is false, the M0 release is blocked in writing (D10) and the owner has been told. A probe gate that failed only on the Spark has been reported to the owner (D12).
+- [ ] `make fmt-check`, `make lint` and `make test` pass; `go.mod` and `go.sum` are unchanged; no `nmt-vis-*` cluster is left running; if T12 ran, the Spark has no spike namespace left and `enable-non-default-deny-policies` is `true` there (T11 step 4).
 - [ ] M0 has one agnhost pin: T11 step 2 prints exactly `registry.k8s.io/e2e-test-images/agnhost:2.66.1@sha256:6e2eef87d0dc77e070a7549bc5fdfa290c0fefe3359eb33c2ad1eda692fe66a4`, or, if M0.09 still shows another reference, the owner has been told.
 - [ ] The work fit the 2.5-day time box, or RESULTS.md says what was cut.
 - [ ] Every commit message ends with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
@@ -3406,14 +3964,15 @@ The full rules, with an Outcome column that T10 fills, are in `hack/spikes/visib
 ## Open questions for the owner
 
 1. **Which design decision?** The task brief names "design §16.2 item 2" as the decision this spike feeds. Item 2 is the Tetragon decision; the visibility decision is item 7 ("Visibility is opt-in, after the spike"). This plan uses item 7.
-2. **Kubernetes floor.** Every minor runs on Kubernetes 1.33.4, the one minor all three Cilium releases test, so the Cilium minor is the only variable. The spike says nothing about Kubernetes 1.30 (the M0 floor, testable only with Cilium 1.18 on `kindest/node:v1.30.13` from kind v0.29.0). M0.09's floor job can rerun `exp-a.sh` there if the owner wants visibility proven on the floor too.
+2. **Kubernetes floor. Resolved (design §16.3 item 1, 2026-12-03).** The floor is now Kubernetes 1.33, so every kind run (node image v1.33.4, the image of M0.09's `floor` profile) is a floor run, and the Cilium minor stays the only variable between them. The real floor cluster, the DGX Spark (single-node k3s v1.33.13+k3s2, Cilium 1.18.17, Hubble Relay, arm64; running since its rebuild on 2026-12-03), gets an optional run of all three experiments (T12), recorded as its own row and column in RESULTS.md. It decides nothing on its own, because the Spark gates nothing (D12).
 3. **Minor or patch.** `VisibilityTested` is keyed by minor, as design §6 says ("untested Cilium minors"), so a cluster on 1.20.2 counts as tested by a 1.20.5 run. A patch-level regression would go unnoticed until the next rerun. Design §12 reruns the spike per Cilium minor; the owner may want it per patch bump as well.
 4. **One Hubble CLI for three Relays.** The Hubble CLI v1.20.4 talks to Relay 1.18 and 1.19. The observer API is stable and the fields used (`event_type`, `traffic_direction`, `verdict`, `drop_reason_desc`, `policy_match_type`, `*_allowed_by`, `policy_log`, `l7`) exist in the 1.18.0 proto. If a run shows otherwise, pin a CLI per minor.
-5. **Not run during planning.** Docker was not running while this plan was written, so no live cluster was used. The expectations come from the Cilium source at the pinned tags, and the harness was dry-run end to end against a simulated `kubectl` (see the appendix). The first real run (T4) may surface timing or environment issues; fix those in the scripts, never in the expectations.
+5. **Not run during planning.** Docker was not running while this plan was written, so no live kind cluster was used. The DGX Spark was rebuilt as the floor cluster on 2026-12-03, with the owner's go-ahead, and checked (T12 intro; appendix), but the spike itself has not run there. The expectations come from the Cilium source at the pinned tags, and the harness was dry-run end to end against a simulated `kubectl`, for kind and for the Spark target (see the appendix). shellcheck v0.11.0 (M0.09's pin) ran on 2026-12-03 on all nine scripts as this plan writes them, with M0.09's options: it reports nothing once T1's SC2034 directive is in `lib.sh` (appendix), and M0.09-T14 runs it in CI. The first real run (T4, and T12 on the Spark) may surface timing or environment issues; fix those in the scripts, never in the expectations.
+6. **M0.09's Spark scripts.** When this plan was patched (2026-12-03), M0.09's own patch was still in progress. T12 steps 5 and 6, T11 step 4 and the README section use the names in its draft: `hack/spark/lib.sh` with `require_spark`, `tunnel_up`, `KUBECONFIG_PATH` (`bin/spark/kubeconfig`) and `SPARK_CONTEXT` (`nomo-spark`). The scripts themselves depend only on `SPARK_KUBECONFIG` and `SPARK_CONTEXT`, so if M0.09's final names differ, only those commands change. *Checked against the final M0.09 plan on 2026-12-03: its T17 `hack/spark/lib.sh` defines `require_spark`, `tunnel_up` (which writes `$KUBECONFIG_PATH`, `bin/spark/kubeconfig`, and closes the tunnel on exit) and `KUBECONFIG_PATH`, `spark.env` sets `SPARK_CONTEXT=nomo-spark` and `K3S_VERSION=v1.33.13+k3s2`, and `cilium-values.yaml` keeps `hubble.relay.enabled: true`. The names match.* M0.09's `hack/spark/spark.env` also pins the k3s version; `versions.env` repeats it for `spark_checks`, and the two must change together.
 
 ## Appendix: Verified facts this plan relies on
 
-Checked on 2026-12-01. "Here" means checked while writing this plan; the rest come from M0.01 Appendix A.
+Checked on 2026-12-01. "Here" means checked while writing this plan; the rest come from M0.01 Appendix A. The rows from the DGX Spark row on were added on 2026-12-03 for the owner decisions (design §16.3: the floor and the DGX Spark); the Spark row was updated after the Spark's rebuild that day, and the last row records the shellcheck run of the same day.
 
 | Fact | Source | Used in |
 |---|---|---|
@@ -3439,3 +3998,12 @@ Checked on 2026-12-01. "Here" means checked while writing this plan; the rest co
 | `TestVisibilityTestedMatchesSpikeResults` fails with an empty table and passing results. With the table filled, `TestPublishOnceWritesInfo` fails at `publisher_test.go:142` and the new test fails for minor 20 (M0.04's `TestVisibilityTestedFollowsTheCiliumMinor` deletes the entry); with both publisher fixes the package passes, also under `-count=3 -shuffle=on`. Altering a result makes the new test fail in both directions. | Run in the same scratch copy with M0.04's publisher files as published at 20:12 (here) | T9 |
 | The harness runs end to end under bash 3.2 against a simulated `kubectl` and Hubble: with the expected Cilium behaviour every gate and control passes and all verdicts are true; when the simulation makes visibility flip endpoints, lets `egress: [{}]` allow traffic, or makes the probe select `target-x`, the visibility or probe verdict turns false. `selftest.sh` fails when `summarize.sh` is mutated. | Dry runs in the scratch copy (here, rerun in review) | T4 to T7 |
 | Bash (3.2.57 and 5.3, non-POSIX mode) clears `set -e` inside command substitutions, and `exit` there ends only the subshell. A `die` called as `"$(http_code ...)"` inside `matrix`, `[[ ]]`, a `printf` argument or a multi-substitution assignment therefore did not stop the script: with a simulated `kubectl exec` failure, the first version recorded A1.connectivity, A3.negative-control and A3.restored as failures and exited 0. With `die` sending TERM to `$$` (a TERM trap exits) and `|| exit 1` in the polling loops, the same failure stops the run at once with exit 1 and records nothing more. | Run under `/bin/bash` 3.2.57 and bash 5.3 against the simulation (review) | `lib.sh` `die`, `wait_http`, `wait_dns`; `exp-a.sh` `matrix` |
+| The DGX Spark, rebuilt as the floor cluster on 2026-12-03 with the owner's go-ahead and checked afterwards: hostname `spark-5343`, arm64; single-node k3s v1.33.13+k3s2 with the same server flags as before, `--flannel-backend=none --disable-network-policy --disable traefik --disable servicelb --write-kubeconfig-mode 644` (these do not disable k3s's own kube-proxy); Cilium 1.18.17 installed by Helm from the chart `cilium/cilium` in `kube-system` with the same values as before, `cluster.name=default`, `hubble.relay.enabled=true`, `hubble.ui.enabled=false`, `k8sServiceHost=127.0.0.1`, `k8sServicePort=6443`, `kubeProxyReplacement=true`, `operator.replicas=1`, `routingMode=tunnel`, `tunnelProtocol=vxlan`, `socketLB.enabled=true`; no Tetragon and no Nomothetes. After the rebuild the node was Ready, `cilium status` reported OK for Cilium, the operator, the Envoy DaemonSet and Hubble Relay, and a CiliumNetworkPolicy got `Valid=True` in `status.conditions`. Ubuntu 24.04 and kernel 7.0 come from the owner's description. It reboots often. | The rebuild and its checks, 2026-12-03 (in order: `helm uninstall` of `tetragon` and `cilium` with `--wait`, `k3s-uninstall.sh`, a reboot, k3s with `INSTALL_K3S_VERSION`, `helm install` of `cilium`, `cilium status --wait`); owner decision 2 of 2026-12-03; design §16.3 item 1 | T12, `versions.env` |
+| The Cilium 1.18.17 chart renders `enable-policy` (`policyEnforcementMode: default`), `enable-hubble`, `hubble-network-policy-correlation-enabled` (rendered because `hubble.networkPolicyCorrelation.enabled: true` exists), `enable-l7-proxy` (`l7Proxy: true`) and `enable-non-default-deny-policies` (`enableNonDefaultDenyPolicies: true`) with those defaults. It renders `hubble-event-buffer-capacity` only when `hubble.eventBufferCapacity` is set (the default, 4095, is commented out), and turns the Envoy DaemonSet on for new installs. So the Spark, installed with the values above, has the four keys `spark_checks` reads and a 4095-flow buffer. | Cilium v1.18.17 `install/kubernetes/cilium/templates/cilium-configmap.yaml`, `values.yaml` and `_helpers.tpl` (`envoyDaemonSetEnabled`) (here) | `spark_checks`, `buffer_covers` |
+| k3s v1.33.13+k3s2 deploys CoreDNS as Deployment `kube-system/coredns` with pod label and Service selector `k8s-app: kube-dns`, and the Service `kube-system/kube-dns`; the default cluster domain is `cluster.local`. | k3s `manifests/coredns.yaml` and `pkg/cli/cmds/server.go` at tag `v1.33.13+k3s2` (here) | A0 and B6 DNS names and selectors on the Spark; `spark_checks` |
+| agnhost 2.66.1's linux/arm64 base image is `arm64v8/alpine:3.21`, so busybox `date -u +FORMAT` is in the image. | `test/images/agnhost/BASEIMAGE` and `Dockerfile` at kubernetes commit `b98489cbbf89608b708be12e5a526e8b814cb84f` (here) | `node_now` on the Spark |
+| `hubble observe --first N` returns the first N flows of each Hubble instance behind Relay (one on a single-node cluster). The default output of `hubble status` has the line `Current/Max Flows: <n>/<max> (<pct>%)`, with digit grouping; `max_flows` is the ring buffer's capacity, and `num_flows` reaches it once the buffer is full. | `hubble/cmd/observe/observe.go` (`--first`) and `hubble/pkg/printer/printer.go` (`WriteServerStatusResponse`) on cilium main of 2026-12-01; local `hubble observe --help` (v1.18.3) (here) | `buffer_covers` |
+| Nomothetes' VAPs are named `nomothetes-*` (for example `nomothetes-children-guard`), and the children-guard denies non-operator writes with `managed-by=nomothetes`, reserved names or `nmt:` tags. Its CRDs carry `helm.sh/resource-policy: keep`, so they outlive an uninstall and cannot show whether Nomothetes is installed. | M0.04 plan (VAP table; `nomothetes-children-guard`); design §12 (here) | `spark_checks` |
+| Design §11: the DGX Spark "never gates CI" and "needs Relay for the visibility spike"; candidate evidence needs "zero lost events in the window". | design §11 and §16.3 item 1 (here) | T12, `buffer_covers`, D12 |
+| The Spark target dry-runs end to end under bash 3.2.57 and 5.3 against the simulated `kubectl` and Hubble (one arm64 node, k3s v1.33.13+k3s2, Cilium 1.18.17): every verdict true, results only in `results/spark/`, and cleanup restores `enable-non-default-deny-policies`. `spark_checks` stops the run for another k3s version, two nodes, an amd64 node, a Nomothetes VAP or Deployment, a non-default-deny CNP outside the spike (in `spec` or in `specs`), a managed CCNP other than the spike's own, and missing correlation, and lets the spike's own leftovers through. `buffer_covers` passes a full buffer that still reaches the window and stops a run whose window was cut. The kind dry run records the same cases and facts as before the Spark target existed. Against the patched M0.01 and M0.04's `internal/nomoinfo`, T9's expected failures (`visibility_test.go:77`, `:83`, `publisher_test.go:142`) are unchanged, golangci-lint reports `0 issues.`, and `TestReadSpikeResults` fails when `readSpikeResults` also reads `results/spark/`. The T1, T7 and T12 offline expectations were run as written. | Scratch copy of the patched plan (here, 2026-12-03) | T1, T7, T9, T12 |
+| shellcheck v0.11.0 (the `darwin.aarch64` archive of M0.09's pin) with M0.09's `make shellcheck` options, `--external-sources --source-path=SCRIPTDIR`, on the nine scripts this plan writes (`cluster.sh`, `exp-a.sh`, `exp-b.sh`, `exp-c.sh`, `lib.sh`, `run-spark.sh`, `run.sh`, `selftest.sh`, `summarize.sh`): without T1's directive, `lib.sh` gives SC2034 (warning) for `CILIUM_CHART_DIGEST`, `F_VERDICT`, `F_L7` and `F_DENIED` and nothing else is reported; with `# shellcheck shell=bash disable=SC2034` as `lib.sh`'s first line all nine are clean (exit 0), and the T1 step 5 command prints `version: 0.11.0` and `exit=0`. `/bin/bash -n` (3.2.57) still passes and T1 step 6 prints the same output. | Scripts extracted from this plan and run (here, 2026-12-03) | T1 step 5, T11 step 1 |

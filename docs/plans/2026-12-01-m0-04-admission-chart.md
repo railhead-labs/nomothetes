@@ -2,15 +2,15 @@
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
-**Goal:** Ship the three ValidatingAdmissionPolicies (authorizer, children-guard, crd-guard) with the operator's guard and protected-namespace check, the Helm chart `charts/nomothetes`, and the leader-only `nomothetes-info` publisher, each proven by envtest on Kubernetes 1.30.3, 1.36.2 and 1.37.0 and by helm tests.
+**Goal:** Ship the three ValidatingAdmissionPolicies (authorizer, children-guard, crd-guard) with the operator's guard and protected-namespace check, the Helm chart `charts/nomothetes`, and the leader-only `nomothetes-info` publisher, each proven by envtest on Kubernetes 1.33.0 (the floor, design §16.3 item 1), 1.36.2 and 1.37.0 and by helm tests. The chart refuses clusters older than Kubernetes 1.33.
 
 **Architecture:** `internal/admission` builds the VAPs and bindings as Go objects from `opconfig.Config`; only six configuration values (operator username, system deleters, GitOps appliers, break-glass groups, protected namespaces, enabled kinds) enter the CEL, each as the whole expression of one VAP variable. A generator (`hack/genchart`) writes the chart's admission template from the same builders with those variables templated, and a chart test proves that `helm template` renders objects the guard's `Compare` accepts. The publisher in `internal/nomoinfo` runs as a leader-only manager Runnable, reads only named objects through an uncached reader (matching the chart's name-scoped RBAC) and publishes the same Cilium facts M0.03's reconciler acts on.
 
-**Tech Stack:** Go toolchain go1.27.4 (go.mod `go 1.26.0`); sigs.k8s.io/controller-runtime v0.25.3; k8s.io/api, apimachinery, client-go, apiextensions-apiserver v0.37.3; github.com/go-logr/logr v1.4.3 (already in go.sum); sigs.k8s.io/yaml v1.6.0; controller-gen v0.23.0; setup-envtest v0.25.3 with envtest binaries 1.30.3, 1.36.2, 1.37.0; Helm 3.19.0 (needs 3.10+ for `--set-json`); golangci-lint v2.15.0. Images: `golang:1.27.4-trixie` and `gcr.io/distroless/static-debian13:nonroot`, pinned by digest.
+**Tech Stack:** Go toolchain go1.27.4 (go.mod `go 1.26.0`); sigs.k8s.io/controller-runtime v0.25.3; k8s.io/api, apimachinery, client-go, apiextensions-apiserver v0.37.3; github.com/go-logr/logr v1.4.3 (already in go.sum); sigs.k8s.io/yaml v1.6.0; controller-gen v0.23.0; setup-envtest v0.25.3 with envtest binaries 1.33.0, 1.36.2, 1.37.0; Helm 3.19.0 (needs 3.10+ for `--set-json`; without `--kube-version` it renders for Kubernetes v1.34.0, which the chart's `>=1.33.0-0` admits); golangci-lint v2.15.0. Images: `golang:1.27.4-trixie` and `gcr.io/distroless/static-debian13:nonroot`, pinned by digest.
 
-**Depends on:** `2026-12-01-m0-01-foundation.md`, every task (in particular T3 Makefile and envtest binaries, T4 well-known names, T6 and T7 the API and CRDs, T9 `kinds`, T12 `canon`, T19 `nomoinfo`, T20 `opconfig`, T21 `render` types, T24 the admission contract). `2026-12-01-m0-02-render.md`: none of its functions; only the `render.Result` and `render.Child` types, which M0.01 owns. `2026-12-01-m0-03-reconcile.md`, used by task M0.04-T18 only: T3 (`controller.NewCiliumFacts`, `FactsSource`, `FactsFunc`, `Facts`) and T14 (`cmd/operator/main.go` and its flags). M0.04 runs after M0.03.
+**Depends on:** `2026-12-01-m0-01-foundation.md`, every task (in particular T3 Makefile and envtest binaries, T4 well-known names, T6 and T7 the API and CRDs, T9 `kinds`, T12 `canon`, T13 the bound consents annotation (`findings.BindConsents`, `FormatConsentAnnotation`, `ParseConsentAnnotation`, `ConsentsFor`), T19 `nomoinfo`, T20 `opconfig`, T21 `render` types and `render.DesiredSpecHash`, T24 the admission contract, T29 the Kubernetes floor constants in `internal/version`). `2026-12-01-m0-02-render.md`: none of its functions; only the `render.Result` and `render.Child` types, which M0.01 owns. `2026-12-01-m0-03-reconcile.md`, used by task M0.04-T18 only: T3 (`controller.NewCiliumFacts`, `FactsSource`, `FactsFunc`, `Facts`) and T14 (`cmd/operator/main.go` and its flags). M0.04 runs after M0.03.
 
-**Design refs:** §3 (VAPs, RBAC, protected namespaces, guard, cleanup), §5 (operator CNP, nomothetes-info, queryApiExposure), §9 (boundaries), §10 (failure table), §11 (envtest cases, "every chart value is read"), §12 (chart values, CRDs as templates, floors).
+**Design refs:** §3 (VAPs, RBAC, protected namespaces, guard, cleanup), §5 (operator CNP, nomothetes-info, queryApiExposure), §9 (boundaries), §10 (failure table), §11 (envtest cases, "every chart value is read"), §12 (chart values, CRDs as templates, floors), §16.3 (owner decisions of 2026-12-03: the 1.33 floor, consents bound to content, nomothetes-info skew).
 
 ---
 
@@ -57,13 +57,13 @@ operator: NewGuard(reader, cfg).Check  ──>  Ready=False GuardMissing on any 
 `make envtest` runs every envtest package on 1.37.0. To run one package on one version, after M0.01 downloaded the binaries (`make envtest-matrix`):
 
 ```bash
-for v in 1.30.3 1.36.2 1.37.0; do
+for v in 1.33.0 1.36.2 1.37.0; do
   KUBEBUILDER_ASSETS="$(bin/setup-envtest-v0.25.3 use $v --bin-dir "$PWD/bin/k8s" -i -p path)" \
     go test -tags envtest -count=1 ./internal/admission/
 done
 ```
 
-`--bin-dir` must be absolute: `go test` runs inside the package directory. `-i` uses only installed binaries, so no network is needed.
+`--bin-dir` must be absolute: `go test` runs inside the package directory. `-i` uses only installed binaries, so no network is needed. 1.33.0 is the floor (M0.01's `version.EnvtestFloorVersion` and the first entry of the Makefile's `ENVTEST_K8S_VERSIONS`).
 
 ### VAP rules in one table
 
@@ -87,12 +87,14 @@ This is what tasks T2 to T8 build and prove. "Check" means an `authorizer` call:
 | children-guard | break-glass groups, dry runs | exempt |
 | crd-guard | DELETE of either Nomothetes CRD | needs `policy.nomothetes.io/allow-delete: "true"` |
 
-### Verified facts this plan relies on (2026-12-01)
+No VAP reads the value of `policy.nomothetes.io/consents`. Adding or changing it is an annotation edit, so only the `applied-by` row applies. Each entry is bound to `render.DesiredSpecHash` of the spec it approves (`<consent>@sha256:<64 hex>`, design §16.3 items 3 and 4). That hash covers `resource` and `candidate` together, as design §16.3 item 3 says (M0.01 Appendix B item 18, resolved). Only `verify` (M0.05) honours an entry, and only while its hash matches the changed spec. `plan` and `apply` (M0.07) take consents only from `--accept`; `apply` writes the bound annotation as a record, replacing any existing value, and `gitops write` keeps an existing value but never writes one. The operator (M0.03) lists in status only the entries bound to the current spec and decides nothing from them. A kept entry that no longer matches is harmless, so admission does not need to refuse it. T6 shows that the authorizer admits one.
 
-Each was confirmed by running the suites in this plan against the real envtest API servers 1.30.3, 1.36.2 and 1.37.0, unless marked otherwise.
+### Verified facts this plan relies on (2026-12-01, floor re-run 2026-12-03)
 
-- **Empty request fields are absent, not empty.** On every version, `request.subResource`, `request.namespace` and similar fields are missing keys when empty, so `request.subResource == 'status'` is a runtime error ("no such key: subResource"), which `failurePolicy: Fail` turns into a denial of every request. Every such access uses optional syntax: `request.?subResource.orValue('')`. Task T2 has a unit test that enforces this.
-- Optional types (`.?`, `[?k]`, `orValue`) are in the CEL library set a 1.30 server compiles VAPs with (introduced 1.28).
+Each was confirmed by running the suites in this plan against real envtest API servers: 1.30.3, 1.36.2 and 1.37.0 on 2026-12-01, then 1.33.0 (the floor), 1.36.2 and 1.37.0 on 2026-12-03 with the patched foundation. Facts marked otherwise were not run.
+
+- **Empty request fields are absent, not empty.** On every version, `request.subResource`, `request.namespace` and similar fields are missing keys when empty, so `request.subResource == 'status'` is a runtime error ("no such key: subResource"), which `failurePolicy: Fail` turns into a denial of every request. Every such access uses optional syntax: `request.?subResource.orValue('')`. Task T2 has a unit test that enforces this. Re-checked on 1.33.0 on 2026-12-03: with the `isStatus` variable changed to a bare `request.subResource`, the authorizer denied `alice`'s create with `composited variable "isStatus" fails to evaluate: no such key: subResource`.
+- Optional types (`.?`, `[?k]`, `orValue`) are in the CEL library set every supported server compiles VAPs with (introduced 1.28). A 1.33 server compiles new VAP CEL against the 1.32 library set (M0.01 Appendix A.2). This plan's CEL uses nothing newer than the 1.29 set, so it stays valid from the floor up.
 - Each authorizer `check` costs 350,000 of a 1,000,000 per-expression limit. A variable's cost is charged to the binding's 10,000,000 budget, not to the expression that reads it (apiserver `admission/plugin/cel/composition.go`, `filter.go`). One check per variable is therefore safe; the largest change in T6 runs 6 checks.
 - `check(verb)` returns a Decision; `.allowed()` gives the boolean.
 - `request.options` on DELETE is the DeleteOptions map; `propagationPolicy` and `orphanDependents` are readable when the client set them.
@@ -100,6 +102,8 @@ Each was confirmed by running the suites in this plan against the real envtest A
 - The GC orphans a dependent with a PATCH that removes its ownerReference (an UPDATE), and an orphan delete leaves the owner terminating with the `orphan` finalizer until the GC removes it.
 - The API server's defaulting of VAPs and bindings causes no `Compare` mismatch when every defaulted field is set explicitly (T8 proves it on all three versions).
 - envtest runs RBAC and the PodSecurity admission plugin, so the chart's RBAC can be checked with SubjectAccessReviews and its pod with restricted Pod Security (T16).
+- Helm 3.19.0 applies `kubeVersion: ">=1.33.0-0"` as the floor needs (run 2026-12-03 with `helm template --kube-version`). `v1.32.9` and `1.32.0` fail with `Error: chart requires kubeVersion: >=1.33.0-0 which is incompatible with Kubernetes v1.32.x`. `v1.33.0`, `v1.33.13+k3s2` (the DGX Spark), `v1.33.5-eks-3025e55` and `v1.37.0` render. Build metadata such as `+k3s2` is ignored, and the `-0` admits provider pre-release forms. Without `--kube-version`, `helm template` and `helm lint` assume v1.34.0, so the chart tests need no flag.
+- k3s v1.33.13+k3s2 starts kube-controller-manager with `use-service-account-credentials: "true"` (`pkg/daemons/control/server.go` at that tag, read 2026-12-03, not run). The default `systemDeleters` are therefore the garbage collector's and namespace controller's identities on the DGX Spark too.
 - `argocd.argoproj.io/sync-options: Prune=false,Delete=false` and `kustomize.toolkit.fluxcd.io/prune: disabled` are the documented prune-disabling annotations (Argo CD `docs/user-guide/sync-options.md`; Flux kustomizations docs).
 - Image digests were read from the registries on 2026-12-01 with `docker buildx imagetools inspect`. The Docker daemon was not running, so the image build itself is **not** verified.
 
@@ -130,8 +134,19 @@ Each is marked "DESIGN DEVIATION:" in the task that implements it.
 
 These settle conflicts found when all ten plans were read together. Neither is a design deviation: resolution 1 restores design §10, and resolution 2 changes no behaviour.
 
-1. **nomothetes-info decoding** (plans 01, 04, 06, 07; index open question 5, the owner confirms). M0.01-T19's `FromConfigMap` first decoded with `DisallowUnknownFields`. T9 adds `queryApiExposure`, and M1 adds recorder fields, so an older `nomo` would fail to read a newer operator's nomothetes-info. That breaks design §10's N and N−1 skew support, on which `check`, `plan` and `doctor` depend. Fix: the change lands in M0.01-T19 before execution, which the foundation plan now does: `FromConfigMap` uses `json.Unmarshal`, ignores unknown fields at every level, still requires schema `nomothetes.io/info/v1`, and has the test `TestFromConfigMapIgnoresUnknownFields`. T9 here adds no decoder change. Its Step 1 refuses to add the field if the decoder is still strict, and its new test `TestExposureNextToUnknownFields` shows `queryApiExposure` decoding next to unknown fields. Verified on 2026-12-01 by replaying the current M0.01-T19 and then T9 with go1.27.4 and k8s.io/api v0.37.3 (see T9 for the outputs).
+1. **nomothetes-info decoding** (plans 01, 04, 06, 07; index open question 5, decided by the owner on 2026-12-03 as design §16.3 item 6: `nomo` ignores unknown fields in nomothetes-info). M0.01-T19's `FromConfigMap` first decoded with `DisallowUnknownFields`. T9 adds `queryApiExposure`, and M1 adds recorder fields, so an older `nomo` would fail to read a newer operator's nomothetes-info. That breaks design §10's N and N−1 skew support, on which `check`, `plan` and `doctor` depend. Fix: the change lands in M0.01-T19 before execution, which the foundation plan now does: `FromConfigMap` uses `json.Unmarshal`, ignores unknown fields at every level, still requires schema `nomothetes.io/info/v1`, and has the test `TestFromConfigMapIgnoresUnknownFields`. T9 here adds no decoder change. Its Step 1 refuses to add the field if the decoder is still strict, and its new test `TestExposureNextToUnknownFields` shows `queryApiExposure` decoding next to unknown fields. Verified on 2026-12-01 by replaying the current M0.01-T19 and then T9 with go1.27.4 and k8s.io/api v0.37.3 (see T9 for the outputs).
 2. **Two sets of test Cilium CRDs** (plans 03, 04). M0.03 ships `internal/controller/testdata/{crds,crds-later}/` and this plan ships `test/crds/` (CNP, CCNP, TracingPolicy). Keep both for M0: each plan was replayed with its own, and merging them now would change two verified plans. No change before execution. After M0, merge them into `test/crds/`, which this plan owns, or load M0.05's `internal/bundles` CRDs instead.
+
+### Owner decisions of 2026-12-03 (design §16.3)
+
+Design §16.3 is now the design, so none of these is a design deviation. No task is added; the changes sit in the tasks that own the files.
+
+1. **Kubernetes floor 1.33** (§16.3 item 1). Every envtest loop runs 1.33.0, 1.36.2 and 1.37.0 (T6, T7, T8, T16, and "Running one envtest package on one version"). The chart's `kubeVersion` is `>=1.33.0-0`, and T13 adds `TestChartKubeVersionIsTheFloor` (it equals `version.ChartKubeVersion`) and `TestChartRefusesClustersBelowTheFloor` (Helm refuses v1.32 and renders the floor, k3s and EKS builds). `values.yaml` says the chart needs Kubernetes 1.33 and Cilium 1.18. Every suite of this plan passed on a 1.33.0 API server on 2026-12-03.
+2. **The DGX Spark** (§16.3 item 1) is a manual arm64 floor cluster: single-node k3s v1.33.13+k3s2 with Cilium 1.18.17 in `kube-system`. It never gates CI. This plan only makes sure the chart and image suit it: the chart admits `v1.33.13+k3s2` (T13), the default `systemDeleters` match k3s (verified facts), the default `cilium.namespace` is `kube-system`, and the Dockerfile builds an arm64 image natively on an arm64 host (T17). M0.09 owns the Spark run; see "Notes for other work packages".
+3. **Probe timeout holds the update** (§16.3 item 2). Nothing here: no task in this plan writes the `Pending` or `NotValidated` text.
+4. **Consents bound to content** (§16.3 item 3). No VAP parses the annotation, and that stays so (see "VAP rules in one table"). T6 now writes the bound form (`findings.FormatConsentAnnotation(findings.BindConsents(...))` over `render.DesiredSpecHash`). It also shows that a spec change keeping the entry is admitted, and that the entry then matches nothing.
+5. **`--accept inconclusive`** (§16.3 item 4). Nothing here: admission and the chart know no findings.
+6. **Confirmed defaults** (§16.3 items 5 to 8). Only item 6 (nomothetes-info ignores unknown fields) touches this plan. Cross-plan resolution 1, T9 and the notes now cite it as decided instead of open. Reverts, the first-policy L7 reduction, `ShadowUnsafe` and M0.09-T8's narrow helper need nothing here.
 
 ### Contracts used (from M0.01, unchanged)
 
@@ -139,9 +154,10 @@ These settle conflicts found when all ten plans were read together. Neither is a
 - `internal/admission/types.go`: `PolicyAuthorizer`, `PolicyChildrenGuard`, `PolicyCRDGuard`, `PolicyNames`, `Expected`, `Mismatch`, `GuardResult`, `Guard`, `GuardFunc`, `ProtectedDecision`, and the signatures of `ExpectedObjects`, `Compare`, `NewGuard`, `CheckProtected`.
 - `internal/opconfig`: `Config`, `Default`, `Parse`, `Validate`, `ProtectedSet`, `Kinds.EnabledFamilies`, `ConfigMapName`, `ConfigMapKey`, `DefaultPath`.
 - `internal/kinds`: `All`, `Kind`, `Family`.
-- `internal/nomoinfo`: `Info`, `Guard`, `GuardState` constants, `CiliumConfig`, `Cilium`, `Capabilities`, `Name`, `DataKey`, `Schema`, `FromConfigMap`, `ToConfigMap`, `CiliumMinor`. `FromConfigMap` ignores unknown fields and requires schema `nomothetes.io/info/v1` (M0.01-T19; cross-plan resolution 1). T9 relies on that.
-- `internal/render`: `Result`, `Child` (types only).
-- `internal/canon`: `SHA256`. `internal/version`: `Get`.
+- `internal/nomoinfo`: `Info`, `Guard`, `GuardState` constants, `CiliumConfig`, `Cilium`, `Capabilities`, `Name`, `DataKey`, `Schema`, `FromConfigMap`, `ToConfigMap`, `CiliumMinor`. `FromConfigMap` ignores unknown fields and requires schema `nomothetes.io/info/v1` (M0.01-T19; cross-plan resolution 1; design §16.3 item 6). T9 relies on that.
+- `internal/render`: `Result`, `Child` (types only), and `DesiredSpecHash` (M0.01-T21; T6's authorizer suite only).
+- `internal/findings` (M0.01-T13; T6's authorizer suite only): `Consent`, `ConsentWidening`, `BindConsents`, `FormatConsentAnnotation`, `ParseConsentAnnotation`, `ConsentsFor`.
+- `internal/canon`: `SHA256`. `internal/version`: `Get`, and the floor constants of M0.01-T29: `ChartKubeVersion` (`">=1.33.0-0"`), `KubernetesFloorMajor`, `KubernetesFloorMinor` and `EnvtestFloorVersion` (`"1.33.0"`), used by T13's chart tests.
 - Makefile targets `manifests`, `envtest`, `envtest-matrix`, `fmt-check`, `lint`, `test`, `build`, `verify-generated`, the variables `VERSION` and `COMMIT`, and `config/crd/bases/`.
 
 ### Contracts used (from M0.03, unchanged)
@@ -400,6 +416,7 @@ The remaining deviations, all in `policies.go` and proven in T6 to T8:
 - DESIGN DEVIATION (addition): in a protected namespace the operator needs the `protected` label on adoption as well as on create. Adoption is an update of an object that still carries `adoptable`.
 - DESIGN DEVIATION: the crd-guard matches every CRD DELETE and filters on `oldObject.metadata.name`, because `resourceNames` never match DeleteCollection items.
 - `applied-by` must be present and equal the requester's username on a create, or on an update that changes spec or annotations, except for `gitopsAppliers`. A human who edits an MP with `kubectl` must set it to their own name; `nomo apply` always does.
+- No rule reads the `consents` annotation's value. Its entries are bound to the spec hash, so a stale entry approves nothing. Only `verify` honours an entry, and status lists only the bound entries; `plan` and `apply` take consents only from `--accept` (design §16.3 item 3). Changing the annotation is an ordinary annotation edit under the `applied-by` rule.
 - An orphaning delete needs only MP delete. It is decided from `request.options`: `orphanDependents` when set, otherwise `propagationPolicy == 'Orphan'`. A delete that relies on an `orphan` finalizer already on the object counts as non-orphaning, which is the conservative reading.
 
 **Files:**
@@ -553,7 +570,7 @@ func TestAtMostOneAuthorizerCheckPerExpression(t *testing.T) {
 }
 
 // Empty request fields are absent keys, not empty strings (verified on
-// 1.30.3), and DeleteCollection and generateName requests have no
+// 1.30.3 and 1.33.0), and DeleteCollection and generateName requests have no
 // request.name. Every such access must use optional syntax.
 func TestRequestFieldsUseOptionalAccess(t *testing.T) {
 	bare := regexp.MustCompile(`request\.(subResource|namespace|dryRun|options|name)\b|request\.userInfo\.groups|request\.resource\.group`)
@@ -1892,6 +1909,7 @@ How the suite is built:
 - `test/crds/` holds minimal CRDs for CiliumNetworkPolicy, CiliumClusterwideNetworkPolicy and TracingPolicy: the real names, scope and status subresource, with an open schema. M0.03 has its own set in `internal/controller/testdata/`; both stay for M0 (cross-plan resolution 2).
 - Policies take effect asynchronously. `waitForPolicies` retries one request per VAP that must be denied, for up to 60 seconds.
 - `mustDeny` checks both the policy name and the message fragment, so a runtime CEL error (whose message names the failing expression instead) never counts as a pass.
+- The `consents` annotation is written in the bound form `nomo apply` writes (M0.07): `findings.FormatConsentAnnotation(findings.BindConsents(cs, render.DesiredSpecHash(spec)))`. `TestAuthorizerAppliedBy` also shows that a spec change keeping the entry is admitted, and that the kept entry then matches nothing (design §16.3 item 3).
 
 Identities:
 
@@ -2421,6 +2439,7 @@ package admission
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -2428,6 +2447,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/nomothetes/nomothetes/api/v1alpha1"
+	"github.com/nomothetes/nomothetes/internal/findings"
+	"github.com/nomothetes/nomothetes/internal/render"
 )
 
 func TestAuthorizerAppliedBy(t *testing.T) {
@@ -2439,14 +2460,34 @@ func TestAuthorizerAppliedBy(t *testing.T) {
 	mustDeny(t, alice.Create(ctx, newMP(nsShop, "ab-none", nil, cnp("ab-none"), nil)),
 		PolicyAuthorizer, "applied-by must equal your username")
 
-	// An edit of spec or annotations must carry the editor's name.
+	// An edit of spec or annotations must carry the editor's name. The
+	// consents value is the bound form nomo apply writes (M0.07).
 	mp := &v1alpha1.ManagedPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: nsShop, Name: "ab-ok"}}
 	get(t, mp)
-	mp.Annotations[v1alpha1.AnnotationConsents] = "widening"
+	mp.Annotations[v1alpha1.AnnotationConsents] = boundConsents(t, &mp.Spec, findings.ConsentWidening)
 	mustAllow(t, alice.Update(ctx, mp.DeepCopy()))
 	get(t, mp)
 	mp.Annotations[v1alpha1.AnnotationAppliedBy] = userBob
 	mustDeny(t, alice.Update(ctx, mp), PolicyAuthorizer, "applied-by must equal your username")
+
+	// No VAP reads the consents value (design §16.3 item 3). A spec change
+	// that keeps the entry is admitted, and the entry stops matching: verify
+	// honours, and status lists, only entries bound to the current spec;
+	// plan and apply take consents only from --accept.
+	get(t, mp)
+	entries, err := findings.ParseConsentAnnotation(mp.Annotations[v1alpha1.AnnotationConsents])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := findings.ConsentsFor(entries, specHash(t, &mp.Spec)); !slices.Equal(got, []findings.Consent{findings.ConsentWidening}) {
+		t.Fatalf("before the change the live spec's consents are %v, want [widening]", got)
+	}
+	mp.Spec.Candidate = raw(policyMap("cilium.io/v2", "CiliumNetworkPolicy", "ab-ok", "8443"))
+	mustAllow(t, alice.Update(ctx, withAppliedBy(mp, userAlice)))
+	get(t, mp)
+	if got := findings.ConsentsFor(entries, specHash(t, &mp.Spec)); len(got) != 0 {
+		t.Fatalf("an entry bound to the old spec still matches: %v", got)
+	}
 
 	// A label-only change is not checked.
 	get(t, mp)
@@ -2497,6 +2538,28 @@ func withAppliedBy(mp *v1alpha1.ManagedPolicy, username string) *v1alpha1.Manage
 	}
 	c.Annotations[v1alpha1.AnnotationAppliedBy] = username
 	return c
+}
+
+// specHash is render.DesiredSpecHash of spec, the hash each entry of the
+// consents annotation names (design §16.3 items 3 and 4).
+func specHash(t *testing.T, spec *v1alpha1.ManagedPolicySpec) string {
+	t.Helper()
+	h, err := render.DesiredSpecHash(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// boundConsents is the consents annotation nomo apply writes (M0.07): every
+// consent in cs bound to the hash of spec.
+func boundConsents(t *testing.T, spec *v1alpha1.ManagedPolicySpec, cs ...findings.Consent) string {
+	t.Helper()
+	bs, err := findings.BindConsents(cs, specHash(t, spec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return findings.FormatConsentAnnotation(bs)
 }
 
 func TestAuthorizerDeleteAndOrphan(t *testing.T) {
@@ -2609,13 +2672,13 @@ func TestAuthorizerLargestChange(t *testing.T) {
 ```bash
 go mod tidy
 go vet -tags envtest ./internal/admission/
-for v in 1.30.3 1.36.2 1.37.0; do
+for v in 1.33.0 1.36.2 1.37.0; do
   KUBEBUILDER_ASSETS="$(bin/setup-envtest-v0.25.3 use $v --bin-dir "$PWD/bin/k8s" -i -p path)" \
     go test -tags envtest -count=1 -run 'Authorizer' -v ./internal/admission/ | grep -E '^(--- |ok|FAIL)'
 done
 ```
 
-Expected, three times: nine `--- PASS: TestAuthorizer...` lines (`AppliedBy`, `CreateNeedsChildCreate`, `PerChildVerbs`, `DeleteAndOrphan`, `StatusOnlyByOperator`, `ProtectedOverride`, `Adoption`, `GitOpsAppliers`, `LargestChange`) and `ok  	github.com/nomothetes/nomothetes/internal/admission`, in about 6 seconds each. `go mod tidy` normally changes nothing here.
+Expected, three times: nine `--- PASS: TestAuthorizer...` lines (`AppliedBy`, `CreateNeedsChildCreate`, `PerChildVerbs`, `DeleteAndOrphan`, `StatusOnlyByOperator`, `ProtectedOverride`, `Adoption`, `GitOpsAppliers`, `LargestChange`), one `--- PASS: TestAtMostOneAuthorizerCheckPerExpression` (a T2 unit test the pattern also matches) and `ok  	github.com/nomothetes/nomothetes/internal/admission`, in about 6 seconds each. `go mod tidy` normally changes nothing here: `internal/findings` and `internal/render` are packages of this module.
 
 **Step 5: Prove the suite bites.** Temporarily weaken one rule and watch the matching case fail. In `internal/admission/policies.go`, change the line
 
@@ -2647,7 +2710,9 @@ test(admission): prove the authorizer VAP in envtest
 
 Per-child verbs, status writes, applied-by, the orphan finalizer, the
 protected override, adoption, tenant and admin GitOps appliers, and the
-largest change, on Kubernetes 1.30.3, 1.36.2 and 1.37.0.
+largest change, on Kubernetes 1.33.0, 1.36.2 and 1.37.0. The consents
+annotation is set in its bound form; the authorizer does not read it,
+and an entry kept across a spec change no longer matches.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -2903,7 +2968,7 @@ func TestChildrenGuardBreakGlassDryRunAndStatus(t *testing.T) {
 **Step 2: Run it on every version.**
 
 ```bash
-for v in 1.30.3 1.36.2 1.37.0; do
+for v in 1.33.0 1.36.2 1.37.0; do
   KUBEBUILDER_ASSETS="$(bin/setup-envtest-v0.25.3 use $v --bin-dir "$PWD/bin/k8s" -i -p path)" \
     go test -tags envtest -count=1 -run 'ChildrenGuard' -v ./internal/admission/ | grep -E '^(--- |ok|FAIL)'
 done
@@ -3071,7 +3136,7 @@ func TestZZCRDGuard(t *testing.T) {
 ```bash
 go mod tidy
 git diff go.mod
-for v in 1.30.3 1.36.2 1.37.0; do
+for v in 1.33.0 1.36.2 1.37.0; do
   KUBEBUILDER_ASSETS="$(bin/setup-envtest-v0.25.3 use $v --bin-dir "$PWD/bin/k8s" -i -p path)" \
     go test -tags envtest -count=1 ./internal/admission/
 done
@@ -3099,7 +3164,7 @@ EOF
 
 CONTRACT CHANGE: design §5 requires the operator to report `queryApiExposure` in nomothetes-info, and `nomoinfo.Info` (owned by M0.01) has no field for it. This task adds one field, additively, and nothing else. Old info JSON without the field still decodes. Readers keep using `FromConfigMap`. DESIGN DEVIATION: the value is decided by comparing the live CNP with the chart's copy (T10, T14), not by inspecting rules.
 
-**Version skew (cross-plan resolution 1).** Design §10 supports `nomo` N and N−1 against operator N, and `check`, `plan` and `doctor` all read nomothetes-info. A new field is safe for an older `nomo` only because M0.01-T19's `FromConfigMap` ignores unknown fields and still requires schema `nomothetes.io/info/v1` (index open question 5; the owner confirms). Step 1 checks that before the field goes in. Step 2 adds a test that `queryApiExposure` decodes next to fields this version does not know, the shape M1's recorder fields will have.
+**Version skew (cross-plan resolution 1).** Design §10 supports `nomo` N and N−1 against operator N, and `check`, `plan` and `doctor` all read nomothetes-info. A new field is safe for an older `nomo` only because M0.01-T19's `FromConfigMap` ignores unknown fields and still requires schema `nomothetes.io/info/v1` (design §16.3 item 6, decided 2026-12-03). Step 1 checks that before the field goes in. Step 2 adds a test that `queryApiExposure` decodes next to fields this version does not know, the shape M1's recorder fields will have.
 
 The task also adds `visibility.go`, the per-minor table M0.10 fills in, so the publisher can report `Capabilities.VisibilityTested` from day one (always false until M0.10).
 
@@ -3117,7 +3182,7 @@ go test ./internal/nomoinfo/ -run 'TestFromConfigMap' -v
 
 Expected: `grep` prints `0`. `go test` prints `--- PASS: TestFromConfigMapRejects` and `--- PASS: TestFromConfigMapIgnoresUnknownFields`, then `ok  	github.com/nomothetes/nomothetes/internal/nomoinfo`.
 
-If `grep` prints `1`, or `TestFromConfigMapIgnoresUnknownFields` does not run, M0.01-T19 still decodes strictly. Stop and ask the owner (index open question 5). Do not add the field: with strict decoding it makes every N−1 `nomo` fail to read nomothetes-info.
+If `grep` prints `1`, or `TestFromConfigMapIgnoresUnknownFields` does not run, M0.01-T19 still decodes strictly, against design §16.3 item 6. Stop and finish M0.01-T19 as that plan writes it (the foundation owns `nomoinfo.go`). Do not add the field: with strict decoding it makes every N−1 `nomo` fail to read nomothetes-info.
 
 **Step 2: Write the failing test.** `sample()` is the helper in M0.01's `nomoinfo_test.go`.
 
@@ -4364,8 +4429,10 @@ Chart decisions:
 - `nomothetes-config` carries `config.yaml` (parsed strictly by `opconfig`) and, when `networkPolicy.enabled`, `operator-networkpolicy.yaml`: the exact spec of the operator's CNP, rendered by the same helper as the CNP itself. The publisher compares the live CNP with it (T10).
 - The ServiceAccount sets `automountServiceAccountToken: false`; the Deployment (T14) opts back in for the operator pod only.
 - The test harness decodes every rendered document strictly, so a duplicate YAML key (for example a label emitted by two helpers) fails the tests.
+- `Chart.yaml` sets `kubeVersion: ">=1.33.0-0"`, which is M0.01-T29's `version.ChartKubeVersion`: Kubernetes 1.33 is the floor (design §16.3 item 1). The `-0` admits provider builds that semver reads as pre-releases (EKS `v1.33.5-eks-3025e55`), and build metadata is ignored, so the DGX Spark's `v1.33.13+k3s2` installs. `TestChartKubeVersionIsTheFloor` keeps the file equal to the constant. `TestChartRefusesClustersBelowTheFloor` runs `helm template --kube-version` to show Helm refuses the minor below the floor and renders the floor, k3s, EKS and newest builds. If the floor moves, change T29, `Chart.yaml` and the two literal 1.33 builds in that test together.
+- `values.yaml` says in its header that the chart needs Kubernetes 1.33 or later and Cilium 1.18 or later (design §12 and §16.3 item 1).
 
-Tests skip when `helm` is not on PATH, unless `NOMO_REQUIRE_HELM=1` (CI and `make chart-test` set it).
+Tests skip when `helm` is not on PATH, unless `NOMO_REQUIRE_HELM=1` (CI and `make chart-test` set it). `TestChartKubeVersionIsTheFloor` reads only `Chart.yaml` and runs without helm.
 
 **Files:**
 - Create: `charts/nomothetes/Chart.yaml`, `charts/nomothetes/.helmignore`, `charts/nomothetes/values.yaml`, `charts/nomothetes/values.schema.json`, `charts/nomothetes/templates/_helpers.tpl`, `charts/nomothetes/templates/serviceaccount.yaml`, `charts/nomothetes/templates/configmap-config.yaml`, `charts/nomothetes/templates/configmap-info.yaml`, `charts/nomothetes/templates/NOTES.txt`
@@ -4556,8 +4623,15 @@ networkPolicy:
 package chart
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/yaml"
+
+	"github.com/nomothetes/nomothetes/internal/version"
 )
 
 func TestHelmLint(t *testing.T) {
@@ -4597,6 +4671,40 @@ func TestSchemaRejectsBadValues(t *testing.T) {
 	for name, args := range cases {
 		if _, err := render(t, args...); err == nil || !strings.Contains(err.Error(), "schema") {
 			t.Errorf("%s: expected a schema error, got %v", name, err)
+		}
+	}
+}
+
+// The chart refuses clusters below the Kubernetes floor (design §12 and
+// §16.3 item 1). Its constraint is the one M0.01-T29 names.
+func TestChartKubeVersionIsTheFloor(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(chartDir, "Chart.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta struct {
+		KubeVersion string `json:"kubeVersion"`
+	}
+	if err := yaml.Unmarshal(data, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.KubeVersion != version.ChartKubeVersion {
+		t.Fatalf("Chart.yaml kubeVersion is %q, want version.ChartKubeVersion %q", meta.KubeVersion, version.ChartKubeVersion)
+	}
+}
+
+// Helm applies the constraint. The minor below the floor is refused; the
+// floor, a k3s build (the DGX Spark's version), an EKS build (a semver
+// pre-release) and the newest envtest version render.
+func TestChartRefusesClustersBelowTheFloor(t *testing.T) {
+	below := fmt.Sprintf("v%d.%d.9", version.KubernetesFloorMajor, version.KubernetesFloorMinor-1)
+	_, err := render(t, "--kube-version", below)
+	if err == nil || !strings.Contains(err.Error(), "chart requires kubeVersion: "+version.ChartKubeVersion) {
+		t.Errorf("%s: expected the kubeVersion refusal, got %v", below, err)
+	}
+	for _, v := range []string{"v" + version.EnvtestFloorVersion, "v1.33.13+k3s2", "v1.33.5-eks-3025e55", "v1.37.0"} {
+		if _, err := render(t, "--kube-version", v); err != nil {
+			t.Errorf("%s: %v", v, err)
 		}
 	}
 }
@@ -4692,7 +4800,7 @@ func fromU(t *testing.T, u *unstructured.Unstructured, into any) {
 NOMO_REQUIRE_HELM=1 go test -count=1 ./test/chart/
 ```
 
-Expected: `FAIL`, with `--- FAIL: TestHelmLint` (`1 chart(s) linted, 1 chart(s) failed`) and every rendering test failing with `helm template [...]: Error: Chart.yaml file is missing`.
+Expected: `FAIL`, with `--- FAIL: TestHelmLint` (`1 chart(s) linted, 1 chart(s) failed`) and every rendering test failing with `helm template [...]: Error: Chart.yaml file is missing`. `TestChartKubeVersionIsTheFloor` fails with `open ../../charts/nomothetes/Chart.yaml: no such file or directory`, and `TestChartRefusesClustersBelowTheFloor` with `v1.32.9: expected the kubeVersion refusal, got Error: Chart.yaml file is missing` and one `Error: Chart.yaml file is missing` line for each of `v1.33.0`, `v1.33.13+k3s2`, `v1.33.5-eks-3025e55` and `v1.37.0`.
 
 **Step 4: Write the chart metadata and values.**
 
@@ -4705,7 +4813,7 @@ description: Declarative Cilium network policy with real status and admission-en
 type: application
 version: 0.0.0-dev
 appVersion: "dev"
-kubeVersion: ">=1.30.0-0"
+kubeVersion: ">=1.33.0-0"
 home: https://github.com/nomothetes/nomothetes
 sources:
   - https://github.com/nomothetes/nomothetes
@@ -4727,7 +4835,9 @@ annotations:
 
 ```yaml
 # Nomothetes chart values (milestone M0). Install into namespace
-# nomothetes-system: the CLI and the user roles expect it there.
+# nomothetes-system: the CLI and the user roles expect it there. The chart
+# needs Kubernetes 1.33 or later (Chart.yaml kubeVersion) and Cilium 1.18 or
+# later.
 
 image:
   # -- Operator image repository.
@@ -5131,9 +5241,20 @@ helm lint --strict charts/nomothetes --namespace nomothetes-system
 NOMO_REQUIRE_HELM=1 go test -count=1 -v ./test/chart/ | grep -E '^(--- |ok|FAIL)'
 ```
 
-Expected: `helm lint` prints `[INFO] Chart.yaml: icon is recommended` and `1 chart(s) linted, 0 chart(s) failed`. The tests print `--- PASS` for `TestHelmLint`, `TestReleaseNamespaceMustBeNomothetesSystem`, `TestSchemaRejectsBadValues`, `TestDefaultConfigIsTheOperatorDefault`, `TestFullConfig` and `TestRenderedVAPsMatchTheOperator`, then `ok  	github.com/nomothetes/nomothetes/test/chart`.
+Expected: `helm lint` prints `[INFO] Chart.yaml: icon is recommended` and `1 chart(s) linted, 0 chart(s) failed`. The tests print `--- PASS` for `TestHelmLint`, `TestReleaseNamespaceMustBeNomothetesSystem`, `TestSchemaRejectsBadValues`, `TestChartKubeVersionIsTheFloor`, `TestChartRefusesClustersBelowTheFloor`, `TestDefaultConfigIsTheOperatorDefault`, `TestFullConfig` and `TestRenderedVAPsMatchTheOperator`, then `ok  	github.com/nomothetes/nomothetes/test/chart`.
 
-**Step 7: Commit.**
+**Step 7: Prove the floor tests bite.** Put the old 1.30 floor back for one run. `Chart.yaml` is not committed yet, so restore it from the `.bak` copy, not with `git checkout`:
+
+```bash
+sed -i.bak 's/^kubeVersion: .*/kubeVersion: ">=1.30.0-0"/' charts/nomothetes/Chart.yaml
+NOMO_REQUIRE_HELM=1 go test -count=1 -run 'TestChartKubeVersionIsTheFloor|TestChartRefusesClustersBelowTheFloor' ./test/chart/
+mv charts/nomothetes/Chart.yaml.bak charts/nomothetes/Chart.yaml
+grep '^kubeVersion' charts/nomothetes/Chart.yaml
+```
+
+Expected: `Chart.yaml kubeVersion is ">=1.30.0-0", want version.ChartKubeVersion ">=1.33.0-0"`, `v1.32.9: expected the kubeVersion refusal, got <nil>` and `FAIL`. After the `mv`, `grep` prints `kubeVersion: ">=1.33.0-0"`.
+
+**Step 8: Commit.**
 
 ```bash
 gofmt -l test/chart/helm_test.go test/chart/values_test.go test/chart/admission_test.go
@@ -5144,7 +5265,9 @@ feat(chart): add the chart skeleton, values schema and operator config
 The values schema rejects the cluster, all and world entities in
 apiSources, unserved families and malformed names. A test proves that
 the rendered VAPs equal what the operator's guard expects for the
-rendered nomothetes-config.
+rendered nomothetes-config. The chart requires Kubernetes 1.33 or
+later (kubeVersion equals version.ChartKubeVersion), and Helm refuses
+older clusters.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -6274,13 +6397,13 @@ func TestDeploymentPassesRestrictedPodSecurity(t *testing.T) {
 **Step 2: Run it on every version.**
 
 ```bash
-for v in 1.30.3 1.36.2 1.37.0; do
+for v in 1.33.0 1.36.2 1.37.0; do
   NOMO_REQUIRE_HELM=1 KUBEBUILDER_ASSETS="$(bin/setup-envtest-v0.25.3 use $v --bin-dir "$PWD/bin/k8s" -i -p path)" \
     go test -tags envtest -count=1 ./test/chart/
 done
 ```
 
-Expected: three times `ok  	github.com/nomothetes/nomothetes/test/chart`. The envtest build also runs the plain chart tests of T13 to T15.
+Expected: three times `ok  	github.com/nomothetes/nomothetes/test/chart`. The envtest build also runs the plain chart tests of T13 to T15. The 1.33.0 run is the floor: the rendered RBAC and the restricted Pod Security check hold on the oldest supported API server.
 
 **Step 3: Commit.**
 
@@ -6303,7 +6426,9 @@ DESIGN DEVIATION (addition): the work-package table has no task for an image, bu
 
 `.dockerignore` sends only `go.mod`, `go.sum`, `api/`, `cmd/` and `internal/` to the builder, so `bin/` (several hundred MB of envtest binaries) and anything private never enter the build context.
 
-The image was **not** built while writing the plan (no Docker daemon). The build stage's Go command was checked outside Docker: with only `go.mod`, `go.sum`, `api/`, `cmd/` and `internal/` present, `CGO_ENABLED=0 GOOS=linux GOARCH=amd64` (and `arm64`) `go build -trimpath ./cmd/operator` with the ldflags below gives a static binary. If the image build fails, fix the Dockerfile, not the chart.
+The image was **not** built while writing the plan (no Docker daemon). The build stage's Go command was checked outside Docker: with only `go.mod`, `go.sum`, `api/`, `cmd/` and `internal/` present, `CGO_ENABLED=0 GOOS=linux GOARCH=amd64` (and `arm64`) `go build -trimpath ./cmd/operator` with the ldflags below gives a static binary. The `arm64` build was checked again on 2026-12-03 against the patched foundation. If the image build fails, fix the Dockerfile, not the chart.
+
+The image is built for the daemon's own platform: the build stage runs on `$BUILDPLATFORM` and cross-compiles to `$TARGETARCH`. On the DGX Spark (arm64; design §16.3 item 1), `make docker-build` therefore gives an arm64 image without Go on the host. Elsewhere, `docker buildx build --platform linux/arm64` gives one. Loading it into the Spark's k3s, whose containerd is not Docker's, is M0.09's job. The Makefile target stays single-platform; release images are multi-arch from M2.
 
 **Files:**
 - Create: `Dockerfile`, `.dockerignore`
@@ -6603,7 +6728,7 @@ Expected: every package `ok`, including `internal/admission`, `internal/chartgen
 NOMO_REQUIRE_HELM=1 make envtest-matrix
 ```
 
-Expected: three passes; each includes `ok` for `api/v1alpha1`, `internal/admission` and `test/chart`, plus M0.03's operator suites.
+Expected: three passes, on 1.33.0, 1.36.2 and 1.37.0 (the Makefile's `ENVTEST_K8S_VERSIONS`); each includes `ok` for `api/v1alpha1`, `internal/admission`, `internal/render` (M0.01's desired-hash suite) and `test/chart`, plus M0.03's operator suites. Checked on 2026-12-03 with the patched foundation, this plan's code and M0.03's suites: every package `ok` on all three.
 
 **Step 4: Generated files are current.**
 
@@ -6632,21 +6757,24 @@ sigs.k8s.io/controller-runtime v0.25.3
 github.com/go-logr/logr v1.4.3
 ```
 
-**Step 6: The stubs are gone and the chart installs nowhere else.**
+**Step 6: The stubs are gone, and the chart installs nowhere else and on nothing older than the floor.**
 
 ```bash
 ls internal/admission/stub.go 2>&1
 helm template nomothetes charts/nomothetes --namespace default 2>&1 | grep -o 'install the nomothetes chart in namespace nomothetes-system'
+helm template nomothetes charts/nomothetes --namespace nomothetes-system --kube-version v1.32.9 2>&1 | grep -o 'chart requires kubeVersion: >=1.33.0-0'
 ```
 
-Expected: `ls` reports that `internal/admission/stub.go` does not exist (`No such file or directory`); the second command prints the quoted message once.
+Expected: `ls` reports that `internal/admission/stub.go` does not exist (`No such file or directory`); the second and third commands each print their quoted message once.
 
 ## Done when
 
 - [ ] `make fmt-check` prints nothing and `make lint` reports `0 issues.`
 - [ ] `NOMO_REQUIRE_HELM=1 make test` passes for every package; `make chart-test` passes.
-- [ ] `NOMO_REQUIRE_HELM=1 make envtest-matrix` passes on 1.30.3, 1.36.2 and 1.37.0, including every case of `internal/admission` (authorizer, children-guard, crd-guard, live guard) and `test/chart` (RBAC SubjectAccessReviews, restricted Pod Security).
-- [ ] The two "prove the suite bites" mutations (T6, T7) and the unread-value mutation (T15) failed as described, and the files were restored.
+- [ ] `NOMO_REQUIRE_HELM=1 make envtest-matrix` passes on 1.33.0 (the floor), 1.36.2 and 1.37.0, including every case of `internal/admission` (authorizer, children-guard, crd-guard, live guard) and `test/chart` (RBAC SubjectAccessReviews, restricted Pod Security).
+- [ ] The chart requires Kubernetes 1.33: `kubeVersion` is `>=1.33.0-0` and equals `version.ChartKubeVersion` (`TestChartKubeVersionIsTheFloor`), and Helm refuses v1.32 while rendering v1.33.0, `v1.33.13+k3s2` and `v1.33.5-eks-3025e55` (`TestChartRefusesClustersBelowTheFloor`). `grep -rn '1\.30' charts Makefile` prints nothing.
+- [ ] The authorizer suite writes `policy.nomothetes.io/consents` only in the bound form (`findings.FormatConsentAnnotation`), and no VAP expression mentions `consents` (`grep -c consents internal/admission/policies.go` prints `0`).
+- [ ] The two "prove the suite bites" mutations (T6, T7), the floor mutation (T13) and the unread-value mutation (T15) failed as described, and the files were restored.
 - [ ] `TestRenderedVAPsMatchTheOperator` passes for the default, full and minimal values: the chart and the guard agree.
 - [ ] `make chart` leaves no diff; `internal/admission/stub.go` and `stub_test.go` are deleted.
 - [ ] `helm lint --strict` passes; every rendered document decodes strictly (no duplicate keys); the schema rejects `cluster`, `all`, `world`, `world-ipv4` and `world-ipv6` in `apiSources`; every value is read and described.
@@ -6662,9 +6790,12 @@ Expected: `ls` reports that `internal/admission/stub.go` does not exist (`No suc
 
 - **M0.03 (operator, already written):** its plan meets every expectation of this one, and a change there must keep them: the flags `--config`, `--health-probe-bind-address` and `--metrics-bind-address`; `/healthz` and `/readyz`; writes only to the status subresource of MPs and CMPs (the authorizer applies `applied-by` to any main-resource write); reads of `cilium-config`, the DaemonSet, the Deployment and the cilium-operator Lease with `mgr.GetAPIReader()` (the Role grants get by name only); adoption of the primary child's identity only (the VAP checks rights on that identity only), with the protected label copied when the namespace is protected; the protected label on children in protected namespaces; watches on VAPs and bindings; updates that keep one controller ownerReference with the same uid. `controller.CiliumFacts` is also what nomothetes-info publishes (T18), so it must keep reading only those named objects.
 - **M0.07 (CLI):** `plan` may dry-run rendered children with a human credential, because the children-guard skips dry runs; the MP dry-run must still carry `applied-by` equal to the planner's SelfSubjectReview username, because the authorizer runs on dry runs. `doctor` should report `queryApiExposure`, `Guard`, `operatorLeaseHeld` and `validateNetworkPolicy` from nomothetes-info, list non-admin subjects that can write VAPs or bindings (no VAP protects them), and flag RoleBindings in `nomothetes-system` that grant edit, admin or Secret read. `uninstall --keep-enforcing` must orphan-delete with `propagationPolicy: Orphan` and annotate the CRDs `allow-delete` before deleting them.
-- **M0.09 (CI and kind):** run `make chart-test` and `make envtest-matrix` with `NOMO_REQUIRE_HELM=1`; build the image with `make docker-build` and `kind load docker-image`; lint the rendered operator CNP with `nomo lint` once M0.05 lands (design §5); verify on kind and k3s that the default `systemDeleters` match the controller-manager identities.
+- **M0.09 (CI and kind):** run `make chart-test` and `make envtest-matrix` with `NOMO_REQUIRE_HELM=1`; the envtest jobs are 1.33.0, 1.36.2 and 1.37.0. Build the image with `make docker-build` and `kind load docker-image`. Lint the rendered operator CNP with `nomo lint` once M0.05 lands (design §5). Verify on kind (the 1.33 floor profile included) that the default `systemDeleters` match the controller-manager identities.
+- **M0.09 (the DGX Spark floor run, by hand; it never gates CI):** single-node k3s v1.33.13+k3s2 with Cilium 1.18.17 in `kube-system` on arm64 (design §16.3 item 1). What this plan expects there: the chart installs with default values (`kubeVersion` admits `v1.33.13+k3s2`; `cilium.namespace` is already `kube-system`); the image is arm64, from `make docker-build` on the Spark or `docker buildx build --platform linux/arm64` elsewhere, and must reach k3s's containerd (Docker's image store is separate); the default `systemDeleters` match k3s, whose controller-manager runs with `use-service-account-credentials` (read from k3s source, not yet run); and `nomothetes-info` reports Cilium 1.18 facts with the validator on. The operator CNP's `kube-apiserver` egress on a single node with kube-proxy replacement and `k8sServiceHost=127.0.0.1` has not been tried; the Spark run is the first place it is.
+- **M0.03, M0.05, M0.07 (consents):** no VAP checks the consents annotation (see "VAP rules in one table"). Only M0.05's `verify` honours an entry: it parses the annotation (`findings.ParseConsentAnnotation`) and counts only entries bound to `render.DesiredSpecHash` of the changed spec (`findings.ConsentsFor`). M0.07's `plan` and `apply` take consents only from `--accept`; `apply` writes the bound annotation as a record, replacing any existing value, and `gitops write` keeps an existing value, prints the line in PR.md and never writes one. M0.03's `appliedByFrom` lists the bound entries in `status.appliedBy.consents` and decides nothing from them. Nothing in admission backs any of this up.
+- **M0.07 (doctor):** the chart already refuses clusters below the floor at install. `doctor` still needs its own check (`version.KubernetesSupported`) for clusters upgraded, or downgraded, after install, and for charts installed with a forced `--kube-version`.
 - **M0.10 (visibility spike):** record results in `internal/nomoinfo/visibility.go` (`VisibilityTested[minor] = true`).
-- **M0.01 (foundation):** T9 depends on M0.01-T19's `FromConfigMap` ignoring unknown fields (index open question 5). If the owner rejects that and T19 goes back to strict decoding, T9 Step 1 stops, and the owner must decide how an N−1 `nomo` reads a newer operator's nomothetes-info before `queryApiExposure` is added.
-- **M0.06, M0.07, M0.09 (readers of nomothetes-info):** `FromConfigMap` ignores unknown fields (M0.01-T19). Read nomothetes-info only through it, never with a strict decoder of your own, or N−1 skew breaks again.
+- **M0.01 (foundation):** T9 depends on M0.01-T19's `FromConfigMap` ignoring unknown fields, which design §16.3 item 6 makes the design. If T19 is found still decoding strictly, T9 Step 1 stops until T19 is finished. T13 depends on M0.01-T29's `version.ChartKubeVersion`, `KubernetesFloorMajor`, `KubernetesFloorMinor` and `EnvtestFloorVersion`; when the floor moves, change T29 and the chart's `kubeVersion` together, and `TestChartKubeVersionIsTheFloor` fails until both agree. T6 uses M0.01-T13's bound consents functions and M0.01-T21's `render.DesiredSpecHash`.
+- **M0.06, M0.07, M0.09 (readers of nomothetes-info):** `FromConfigMap` ignores unknown fields (M0.01-T19; design §16.3 item 6). Read nomothetes-info only through it, never with a strict decoder of your own, or N−1 skew breaks again.
 - **M1:** add the query API listener on 8080, the `nomothetes` Service with port name `http`, the recorder values and their RBAC (Services and EndpointSlices in the Cilium namespace), and serve data only while `queryApiExposure` is `Restricted`. Recorder fields in nomothetes-info are additive and keep schema `nomothetes.io/info/v1`; only a breaking change needs a new schema.
 - **After M0 (owner M0.04):** merge M0.03's `internal/controller/testdata/{crds,crds-later}/` and this plan's `test/crds/` into `test/crds/`, or load M0.05's `internal/bundles` CRDs in both suites (cross-plan resolution 2). Re-run `make envtest-matrix` after the merge.

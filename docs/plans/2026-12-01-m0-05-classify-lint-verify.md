@@ -4,13 +4,15 @@
 
 **Goal:** Implement the change classifier, offline `nomo lint` (with `--changed BASE`), the `nomo verify --changed BASE` CI gate and the composite GitHub Action, so a pull request that changes a ManagedPolicy is labelled, linted against the API server's own schema code and gated on live, operator-written status.
 
-**Architecture:** `internal/bundles` embeds the Cilium CNP and CCNP CRDs of Cilium 1.18, 1.19 and 1.20 plus our two CRDs, and validates objects with `k8s.io/apiextensions-apiserver` (schema, unknown fields, metadata and CEL), exactly as a Strict create would. `internal/classify` labels a change to `spec.resource` syntactically; `internal/lint` runs parse, schema, render, static Cilium and layout checks and, with a Git base, classifies every changed policy using the workspace and ignore file read from BASE. `internal/verify` re-checks labels that need measured evidence against each cluster through a read-only kubeconfig and, in M0, honours only an `accepted` annotation approved on the pull request by `gates.bypassApprovers`, read from the GitHub REST API.
+**Architecture:** `internal/bundles` embeds the Cilium CNP and CCNP CRDs of Cilium 1.18, 1.19 and 1.20 plus our two CRDs, and validates objects with `k8s.io/apiextensions-apiserver` (schema, unknown fields, metadata and CEL), exactly as a Strict create would. `internal/classify` labels a change to `spec.resource` syntactically; `internal/lint` runs parse, schema, render, static Cilium and layout checks and, with a Git base, classifies every changed policy using the workspace and ignore file read from BASE; an entry of the `policy.nomothetes.io/consents` annotation clears CLS-002 or CLS-003 only when it is bound to the changed file's `render.DesiredSpecHash`. `internal/verify` re-checks labels that need measured evidence against each cluster through a read-only kubeconfig and, in M0, honours only an `accepted` annotation approved on the pull request by `gates.bypassApprovers`, read from the GitHub REST API.
 
 **Tech Stack:** Go toolchain go1.27.4 (go.mod `go 1.26.0`); k8s.io/apiextensions-apiserver v0.37.3 and k8s.io/apiserver v0.37.3 (new direct dependencies, for structural schemas, pruning, defaulting, ObjectMeta checks and CRD CEL); k8s.io/apimachinery and client-go v0.37.3; sigs.k8s.io/controller-runtime v0.25.3; sigs.k8s.io/yaml v1.6.0; github.com/spf13/cobra v1.10.2; Cilium CRDs from v1.18.17, v1.19.11 and v1.20.5; `git` 2.30 or later on the PATH (`git rev-parse` learned `--end-of-options` in 2.30; 2.24 added it only to the shared option parser); GitHub REST API version 2022-11-28; actions/setup-go v7.0.0 pinned by commit SHA; golangci-lint v2.15.0.
 
-**Depends on:** `2026-12-01-m0-01-foundation.md` (all tasks; especially M0.01-T13 findings, T14 ignore file, T16 policy-file reader, T18 workspace, T21 render contract, T22 classify and lint contracts, T25 kubeconfig clients, T26 output layer, T27 command tree) and `2026-12-01-m0-02-render.md` (a working `render.Render` that returns `*render.InvalidSpecError` for embedded finalizers).
+**Depends on:** `2026-12-01-m0-01-foundation.md` (all tasks; especially M0.01-T13 findings and the bound consents annotation, T14 ignore file, T16 policy-file reader, T18 workspace, T21 render contract and `render.DesiredSpecHash`, T22 classify and lint contracts, T25 kubeconfig clients, T26 output layer, T27 command tree) and `2026-12-01-m0-02-render.md` (a working `render.Render` that returns `*render.InvalidSpecError` for embedded finalizers).
 
-**Design refs:** `2026-12-01-nomothetes-design.md` §6 (change classifier, findings catalogue, `.nomo/ignore.yaml`, `lint`, `verify`, JSON contract, exit codes, CI), §1 principles 3 and 6, §3 (CRD rules and reserved names), §7 (credentials), §9 (supply chain), §12 (maintenance of bundles), §14 (M0 scope: "syntactic classifier, layout lint, `lint --changed`, `verify` and the Action").
+**Design refs:** `2026-12-01-nomothetes-design.md` §6 (change classifier, findings catalogue, `.nomo/ignore.yaml`, `lint`, `verify`, JSON contract, exit codes, CI), §1 principles 3 and 6, §3 (CRD rules and reserved names), §7 (credentials), §9 (supply chain), §12 (maintenance of bundles), §14 (M0 scope: "syntactic classifier, layout lint, `lint --changed`, `verify` and the Action"), §16.3 (owner decisions of 2026-12-03).
+
+**Owner decisions of 2026-12-03 (design §16.3), applied here:** consents in GitOps are added by hand and bound to content (item 3). `lint --changed` and `verify` honour a `policy.nomothetes.io/consents` entry only when its hash equals `render.DesiredSpecHash` of the changed file's spec (T9 `lint.HonouredConsents`, T13), so a kept entry never approves a later change. SPEC-002 rejects the old unbound list (T6), and an unconsented CLS-002 or CLS-003 names the exact line a human adds (T9). `inconclusive` clears only the EVAL-* codes, never VER-001 (item 4; T10, T13, T18). The index's open question 3 and this plan's residual risk are resolved (Open question 2). The other decisions need nothing here. No text in this plan names a Kubernetes version, envtest, kind or the DGX Spark (item 1: the 1.33 floor needs no change here). It never reads probe results, nomothetes-info or `ShadowUnsafe` (items 2, 6 and 8). The renderer's first-policy L7 reduction is M0.02's (item 7). The classifier already labels a rollback Revert from Git history (item 5; T3, T9).
 
 ---
 
@@ -87,7 +89,7 @@ Cilium update comparison (rules are matched by position: `spec`, then `specs[]`)
 | Code | Severity | Where | When |
 |---|---|---|---|
 | SPEC-001 | blocking | lint | A file or document does not parse; a symlink inside the layout in `--changed` mode |
-| SPEC-002 | blocking | lint | Our CRD's schema or CEL, the Cilium bundle's schema or CEL, an unknown field, or a malformed `promotion`, `adopt` or `consents` annotation |
+| SPEC-002 | blocking | lint | Our CRD's schema or CEL, the Cilium bundle's schema or CEL, an unknown field, or a malformed `promotion`, `adopt` or `consents` annotation (`consents` entries must be bound: `<consent>@sha256:<64 hex>`) |
 | SPEC-003 | blocking | lint | `render.Render` refuses the policy |
 | CNP-004 | info | lint | `- {}` in `ingress` or `egress` |
 | CNP-005 | review_required | lint | `world`, `world-ipv4`, `world-ipv6` or `all` entity; a CIDR, CIDR set or `toGroups` peer; a wildcard `toFQDNs` pattern |
@@ -96,25 +98,25 @@ Cilium update comparison (rules are matched by position: `spec`, then `specs[]`)
 | CNP-013 / CNP-014 | blocking / warning | lint | Kafka, `l7proto` or `l7` rules removed (1.20) / deprecated (1.18: `l7proto`, `l7`; 1.19: all three) on the chosen Cilium minor |
 | CNP-010 | review_required | lint `--changed` | A new candidate content next to an existing resource |
 | CLS-001 | blocking | lint `--changed`, verify | FirstPolicy, SelectorAdds or TetragonEnforce not met |
-| CLS-002 / CLS-003 | blocking | lint `--changed`, verify | Narrowing / DenyOrL7, unless the `consents` annotation lists `narrowing` / `deny-l7` |
+| CLS-002 / CLS-003 | blocking | lint `--changed`, verify | Narrowing / DenyOrL7, unless the `consents` annotation has a `narrowing` / `deny-l7` entry bound to the changed file's `render.DesiredSpecHash`; otherwise the detail names the exact line to add |
 | REV-001 | warning | lint `--changed`, verify | Removal or Revert |
 | LAYOUT-001 | blocking | lint (with a workspace) | Path, cluster, kind, namespace or name disagree with the layout |
 | CFG-001 | review_required | lint `--changed`, verify | `nomothetes.yaml` or `.nomo/ignore.yaml` changed |
 | BYPASS-001 | review_required | lint, verify | An `accepted` annotation; also printed as a top line, `GATE BYPASSED BY ANNOTATION: <text> (<object>)`, in table and github output |
-| VER-001 (new) | inconclusive | verify | The live status is not trusted (exit 3) |
+| VER-001 (new) | inconclusive | verify | The live status is not trusted (exit 3). No consent clears it, `inconclusive` included |
 
 CNP-001, CNP-002, CNP-003, CNP-007, CNP-009 and CNP-011 need cluster state; M0.06 (`check`) emits them, as the foundation's finding table says. The offline counterpart of CNP-001 is CLS-001. WAVE-001 (earlier-wave clusters must hold the same content) and ADOPT-001 (takeover of an existing object) also need live clusters; the foundation assigns both to `plan` (M0.07). This work package only checks the shape of the `adopt` annotation (SPEC-002).
 
 ### Decisions and design deviations
 
-Each is also marked "DESIGN DEVIATION:" in the task that implements it.
+Each deviation is also marked "DESIGN DEVIATION:" in the task that implements it. Design §16.3 (2026-12-03) adopted item 6, and items 16 and 17 apply §16.3. They are not deviations. The part of item 6 once inherited from M0.01 Appendix B item 18 (the hash covers `resource` and `candidate` together) is resolved: §16.3 item 3, as clarified on 2026-12-03, says so.
 
 1. **SelectorAdds also covers a direction that gains rules or turns default-deny on.** Design §6 puts "the direction set" changes under "anything else, Narrowing", whose requirement is only a consent. But such a change flips every selected endpoint in that direction to default-deny, which is exactly what FirstPolicy needs measured evidence for. So it gets SelectorAdds (measured evidence). (T4)
 2. **WidenOnly normalisation.** `description` and `log` are ignored (neither changes enforcement), and "appended" means every old allow rule is still present (multiset containment), whatever the order. An appended allow rule with `fromRequires`, `toRequires` or `authentication` is Narrowing, not WidenOnly, because those fields restrict other rules of the same endpoints (Cilium 1.18 docs and `MapStateEntry.Merge`), so the design's "allows are a union" argument fails for them. (T4)
 3. **L7 includes SNI, listeners and TLS contexts.** DenyOrL7 is raised for `toPorts[].rules` as the design says, and also for `serverNames`, `listener`, `terminatingTLS` and `originatingTLS`, because they also send traffic through the proxy, which policy verdicts cannot measure. (T3, T4)
 4. **One Cilium bundle per minor** (1.18, 1.19, 1.20), with `--cilium-minor` and the newest as default. Design §6 says "the newest Cilium schema"; 1.20 removed Kafka, `l7proto` and `l7`, so a single schema would give 1.18 users false SPEC-002. On 1.20 the removed rule types are stripped before the schema check and reported once, as CNP-013. (T1, T2, T5, T6)
 5. **verify gates on a subset of lint's findings** (`verify.GateCodes`). CNP-005, CNP-008, CNP-013 and CNP-014 depend on other policies in the cluster or on a Cilium minor the repository does not record (a DNS rule for `toFQDNs` often lives in another policy). `check` and `plan` report them with the cluster in view. (T13)
-6. **The `consents` annotation clears CLS-002 and CLS-003 in `lint --changed` and `verify`, never CLS-001.** In GitOps there is no `plan --accept` at merge time. The consent travels in the file instead, where the reviewer sees it; Narrowing and DenyOrL7 need only a consent in M0 (there is no `check --estimate` before M5). A measured-evidence label can never be met by text the author writes (principle 3). The person who prepares the pull request adds the annotation to the repository file by hand. M0.07's `gitops write` keeps an existing value and never copies the plan's consents; its PR.md shows the exact value each CLS-002 or CLS-003 finding needs. This is option (b) of the index's open question 3, recommended and pending the owner's confirmation (see Open questions). (T9)
+6. **The `consents` annotation clears CLS-002 and CLS-003 in `lint --changed` and `verify`, never CLS-001, and only for the content it names.** In GitOps there is no `plan --accept` at merge time. The consent travels in the file instead, where the reviewer sees it; Narrowing and DenyOrL7 need only a consent in M0 (there is no `check --estimate` before M5). A measured-evidence label can never be met by text the author writes (principle 3), so `unshadowed` is ignored. Each entry is `<consent>@sha256:<hex>` (M0.01-T13), and lint honours it only when the hash equals `render.DesiredSpecHash` of the changed file's spec (`lint.HonouredConsents`). A consent kept in the file therefore never approves a later change to `spec.resource` or `spec.candidate`. The human who approves the change adds the line to the repository file by hand. M0.07's `gitops write` keeps an existing value, never writes one and prints the exact line in PR.md. Claude never writes it, and M0.08's hook asks when it tries. The owner chose this on 2026-12-03 (design §16.3 item 3; index open question 3, option (b), with the binding added). *Resolved 2026-12-03; not a deviation:* §16.3 item 3, as clarified, binds an entry to `resource` and `candidate` together, which is what `render.DesiredSpecHash` covers, so editing a candidate also needs a new line (M0.01 Appendix B item 18, resolved). (T6, T9)
 7. **New finding VER-001 (inconclusive).** Design §6 says every gate that reads MP status "exits 3 unless the operator's field manager wrote the status subresource and each condition's observedGeneration equals metadata.generation"; the catalogue had no code for it. (T10)
 8. **An approval counts only on the current head commit.** Otherwise an approver could approve before the author adds the `accepted` annotation. (T12)
 9. **The promoter is matched to a GitHub login by name only.** `by` in a promotion record is a Kubernetes SelfSubjectReview username; nothing links it verifiably to a GitHub login. verify rejects an approver whose login equals the whole username, the part after its last `:`, or that part without `@domain`. Owner decision pending (see Open questions). (T12)
@@ -124,10 +126,12 @@ Each is also marked "DESIGN DEVIATION:" in the task that implements it.
 13. **`verify` contacts a cluster only for a change that carries a promotion record.** Without one, a measured-evidence label cannot pass in M0 anyway, and the bypass check needs only GitHub. (T13)
 14. **A ManagedPolicy file without `metadata.namespace` is linted, not refused.** M0.02's `Render` needs an owner namespace; lint renders such a file in the namespace its embedded objects name, or `default`. With a workspace, LAYOUT-001 still requires the namespace. (T6)
 15. **CFG-001 covers every change to `nomothetes.yaml`.** Design §6 names `clusters`, `class` and `gates`; `layout` and `waves` also change gates (LAYOUT-001, WAVE-001), so lint does not try to tell the fields apart. (T9)
+16. **`inconclusive` changes nothing in CI.** Design §16.3 item 4: `--accept inconclusive` lets `plan` write a plan for check's cannot-evaluate findings (EVAL-001 to EVAL-004), and `nomo apply` records it in the annotation bound to the spec. lint and verify never emit EVAL-*, so the entry is well-formed and honoured but clears nothing here. VER-001 is a trust finding with no consent (M0.01's `TestCatalogueIsWellFormed` enforces that), so a run with VER-001 exits 3 whatever the annotation holds. (T10, T13, T18)
+17. **An unconsented CLS-002 or CLS-003 names the line that would clear it.** The detail ends with `to consent, a human adds the line policy.nomothetes.io/consents: <entries>`, bound to the changed file's hash. This is the line PR.md prints, so a human who edits the file without `gitops write` can find it in the CI output. When the file keeps an entry for that consent bound to other content, the detail says so. (T9)
 
 ### Contracts used (from M0.01 and M0.02)
 
-`v1alpha1.{PolicyObject, ManagedPolicySpec.ResourceObject, CandidateObject, NewPolicyObject, GroupVersion, AnnotationAccepted, AnnotationPromotion, AnnotationAdopt, AnnotationConsents, MaxAcceptedLength, FieldManagerOperator, ParsePromotionRecord, ParseAdoptRef, PromotionRecord, Condition* and Reason* constants}`; `kinds.{Lookup, Family*}`; `canon.JSON`; `render.{Render, OwnerOf, Options, EmbeddedHash}` (M0.02 implements `Render`); `findings.{Code constants, New, Finding, Observed, Sort, ExitCode, ApplyConsents, ParseConsents, Consent*, IgnoreFile, ParseIgnore, IgnorePath, Catalogue, Entry, Inconclusive}`; `manifest.{Document, Parse, ReadPaths, MaxFileBytes}`; `workspace.{Workspace, Parse, Cluster, MatchPath, EffectiveGates, FileName, ClusterScopeDir, LiveClusterUID, BuiltinProdMinObserve}`; `classify.{Label constants, Input, Result, Label.NeedsMeasuredEvidence, Label.Finding}`; `lint.{Options, ChangedOptions, Change, ChangedResult}`; `envelope.{New, Static, Reported, DataPathOffline, DataPathAPIServer}`; `exitcode.{Usage, Blocking, Environment, New, Usagef, Code}`; `cli.{App, App.Emit, App.run, App.NewKube, App.Now, App.FailOn, Format*, TableFunc, Kube, WarningCollector.DrainInto, execute (test helper)}` and the unexported output helpers `clean`, `ghData`, `ghProperty` and `object` in `internal/cli/app.go`.
+`v1alpha1.{PolicyObject, ManagedPolicySpec.ResourceObject, CandidateObject, NewPolicyObject, GroupVersion, AnnotationAccepted, AnnotationPromotion, AnnotationAdopt, AnnotationConsents, MaxAcceptedLength, FieldManagerOperator, ParsePromotionRecord, ParseAdoptRef, PromotionRecord, Condition* and Reason* constants}`; `kinds.{Lookup, Family*}`; `canon.JSON`; `render.{Render, OwnerOf, Options, EmbeddedHash, DesiredSpecHash}` (M0.02 implements `Render`); `findings.{Code constants, New, Finding, Observed, Sort, ExitCode, Cleared, ApplyConsents, PlanConsents, Consent*, BoundConsent, BindConsents, FormatConsentAnnotation, ParseConsentAnnotation, ConsentsFor, IgnoreFile, ParseIgnore, IgnorePath, Catalogue, Entry, Inconclusive}`; `manifest.{Document, Parse, ReadPaths, MaxFileBytes}`; `workspace.{Workspace, Parse, Cluster, MatchPath, EffectiveGates, FileName, ClusterScopeDir, LiveClusterUID, BuiltinProdMinObserve}`; `classify.{Label constants, Input, Result, Label.NeedsMeasuredEvidence, Label.Finding}`; `lint.{Options, ChangedOptions, Change, ChangedResult}`; `envelope.{New, Static, Reported, DataPathOffline, DataPathAPIServer}`; `exitcode.{Usage, Blocking, Environment, New, Usagef, Code}`; `cli.{App, App.Emit, App.run, App.NewKube, App.Now, App.FailOn, Format*, TableFunc, Kube, WarningCollector.DrainInto, execute (test helper)}` and the unexported output helpers `clean`, `ghData`, `ghProperty` and `object` in `internal/cli/app.go`.
 
 ### Contracts added
 
@@ -138,9 +142,10 @@ These are new exported identifiers in new files, owned by M0.05. Nothing defined
 | `internal/bundles` | `NewestCiliumMinor`, `CiliumMinors`, `CiliumVersion`, `ErrNoBundle`, `For`, `Schema{Kind, Namespaced}`, `(*Schema).Validate`, `Violation{Path, Detail, Unknown}` | Offline validation. M3 adds Gateway API bundles, M4 Tetragon bundles; each Cilium minor bump refreshes `ciliumFiles`. |
 | `internal/lint` | `Base{Rev, Workspace, Ignore}`, `ReadBase(ctx, repoRoot, base)`, `HistoryLimit` | Reading BASE once; `verify` uses it. |
 | `internal/lint` | `RepoRelative(root, p) (string, bool)` | Repository-relative paths with symlinks resolved (macOS `/var` vs `/private/var`); `nomo lint` uses it for path filters. M0.07 can use it in `gitops write` and `diff`. |
+| `internal/lint` | `HonouredConsents(p v1alpha1.PolicyObject) []findings.Consent` | The consents the file's `policy.nomothetes.io/consents` annotation gives its current spec: `findings.ConsentsFor(ParseConsentAnnotation(value), render.DesiredSpecHash(spec))` minus `unshadowed`; nil for a malformed value or a spec that cannot be hashed. `lint --changed` and `verify` use it. M0.07's `gitops write` can call it to mark a file's CLS-002 and CLS-003 "as verify would". |
 | `internal/findings` | `VER001` (appended to `Catalogue` by `init` in `catalogue_verify.go`) | verify's inconclusive result. `nomo explain VER-001` (M0.07) finds it through `Lookup`. `Catalogue` order is not part of any contract: M0.07-T1 adds WAVE-002 and OWN-001 by editing `catalogue.go`, so the order depends on `init` order. No test may assume a sorted or fixed-order `Catalogue`; look entries up with `Lookup`. M0.07-T1 may move VER-001 into `catalogue.go` in its CONTRACT CHANGE commit (see T10). |
 | `internal/verify` | `Run`, `Options`, `Result`, `GateCodes`, `Cluster`, `Connect`, `EvidenceFunc`, `NoEvidenceYet`, `StatusTrusted`, `PullRequest`, `Review`, `Reviews`, `GitHub`, `GitHubFromEnv` | The CI gate. M2 replaces `NoEvidenceYet` with the real `status.evidence` evaluation. M0.07 may reuse `StatusTrusted` for wave checks. |
-| (behaviour) | `policy.nomothetes.io/consents` clears CLS-002 and CLS-003 in `lint --changed` and `verify` | The person who prepares the pull request adds it by hand (comma-separated, no spaces, as `findings.FormatConsents` writes it; anything else is SPEC-002), and reviewers see it in the diff. `unshadowed` in it is ignored. Planned on option (b) of the index's open question 3 (recommended; owner to confirm): M0.07-T10's `gitops write` keeps an existing `consents` value when it rewrites a repository file and never copies the plan's consents (the plan file is untrusted); PR.md lists each CLS-002 and CLS-003 finding with the exact annotation value the reviewer must see; M0.08's hook keeps asking when Claude adds or changes the line. This plan's code is the same under (a) and (b). For (c), see Open question 2. |
+| (behaviour) | `policy.nomothetes.io/consents` clears CLS-002 and CLS-003 in `lint --changed` and `verify`, only through entries bound to the changed file's spec | Design §16.3 item 3, decided 2026-12-03. The value is `findings.FormatConsentAnnotation` output, `<consent>@sha256:<64 hex>` entries, comma-separated, no spaces (anything else is SPEC-002). An entry is honoured only when its hash equals `render.DesiredSpecHash` of the file's current spec (`lint.HonouredConsents`). A human adds the line by hand and reviewers see it in the diff. `unshadowed` is ignored, and `inconclusive` clears nothing here. M0.07-T10's `gitops write` keeps an existing value when it rewrites a repository file and never writes one (the plan file is untrusted). PR.md prints the exact line, `policy.nomothetes.io/consents: <FormatConsentAnnotation(BindConsents(needed, hash))>`. An unconsented CLS-002 or CLS-003 finding ends with the same line (T9). M0.08's hook asks when Claude adds or changes the line. |
 | (behaviour) | The bypass top line: `GATE BYPASSED BY ANNOTATION: <text> (<object>)` | The one form for every human-readable BYPASS-001 line in M0. `<text>` is the `accepted` annotation's text after `sanitize.String` (controls, newlines and bidi characters removed). `<object>` is what M0.01's `object` helper in `internal/cli/app.go` writes: `<ns>/<name>`, or `<name>` for a cluster-scoped policy. Each producer applies its own length cap. `nomo lint` and `nomo verify` print it in table output and as the message of a `::warning file=<file>,title=GATE BYPASSED::` command in github output (T15). M0.07-T2 (`planfile.Summary`) and M0.07-T15 (the `status` table) adopt it; PR.md may set the first words in bold. M0.08-T4's hook moves `Summary`'s bypass lines to the top of its reason and prints its own line only in its fallback summary. |
 | `Makefile` | target `bundles` | Copies `config/crd/bases/*.yaml` into `internal/bundles/crds/nomothetes/`. Run it after every `make manifests`. |
 | `action/action.yml` | inputs `command`, `base`, `cilium-minor`, `nomo-url`, `nomo-sha256`, `github-token`, `kubeconfig` | The CI interface. |
@@ -2245,7 +2250,7 @@ EOF
 
 ### M0.05-T6: `lint.Documents` and `lint.Paths`
 
-Per document: a parse error is SPEC-001. A ManagedPolicy or ClusterManagedPolicy is validated against our CRD bundle (schema and CEL, SPEC-002), each embedded Cilium object against the chosen Cilium bundle (SPEC-002) and the static checks (T5); if the schema is clean, `render.Render` runs and any error is SPEC-003 (M0.02 also refuses `nodeSelector` in a CNP, several L7 types in one `toPorts` entry and Kafka on 1.20, so those may carry SPEC-003 next to CNP-006 or CNP-013; a ManagedPolicy file without `metadata.namespace` is rendered in the namespace its embedded objects name, or `default`, because M0.02 needs an owner namespace and a file may leave it to the applier); the `accepted` annotation gives BYPASS-001 (its text capped at 1024 bytes), and malformed `promotion`, `adopt` or `consents` annotations give SPEC-002. Bare CNP/CCNP documents get the schema and static checks. Other kinds, `nomothetes.yaml`, `kustomization.yaml` and anything under `.nomo/` or `.github/` are skipped. Findings carry the document's first line and a repository-relative path (`RepoRelative` resolves symlinks in the root and in the path's directory, so `/var` and `/private/var` on macOS agree), pass through the ignore file, and are sorted.
+Per document: a parse error is SPEC-001. A ManagedPolicy or ClusterManagedPolicy is validated against our CRD bundle (schema and CEL, SPEC-002), each embedded Cilium object against the chosen Cilium bundle (SPEC-002) and the static checks (T5); if the schema is clean, `render.Render` runs and any error is SPEC-003 (M0.02 also refuses `nodeSelector` in a CNP, several L7 types in one `toPorts` entry and Kafka on 1.20, so those may carry SPEC-003 next to CNP-006 or CNP-013; a ManagedPolicy file without `metadata.namespace` is rendered in the namespace its embedded objects name, or `default`, because M0.02 needs an owner namespace and a file may leave it to the applier); the `accepted` annotation gives BYPASS-001 (its text capped at 1024 bytes), and malformed `promotion`, `adopt` or `consents` annotations give SPEC-002. A `consents` value must parse with M0.01's `findings.ParseConsentAnnotation` (design §16.3 item 3): entries `<consent>@sha256:<64 hex>`, comma-separated, no whitespace. The unbound list of earlier drafts (`narrowing,deny-l7`) is malformed. An entry bound to other content is well-formed here; T9 decides whether it matches a change. Bare CNP/CCNP documents get the schema and static checks. Other kinds, `nomothetes.yaml`, `kustomization.yaml` and anything under `.nomo/` or `.github/` are skipped. Findings carry the document's first line and a repository-relative path (`RepoRelative` resolves symlinks in the root and in the path's directory, so `/var` and `/private/var` on macOS agree), pass through the ignore file, and are sorted.
 
 M0.01 created `stub.go` with stubs for `Documents`, `Paths` and `Changed`. This task removes the first two from it; T8 deletes the file.
 
@@ -2474,6 +2479,32 @@ func TestAnnotations(t *testing.T) {
 	long := strings.Replace(text, "incident 42, approved by on-call", strings.Repeat("x", 2000), 1)
 	if d := find(lintText(t, "p.yaml", long, Options{}), findings.BYPASS001).Observed.Detail; len(d) > 1024+len(" (cut)") {
 		t.Fatalf("accepted text not capped: %d bytes", len(d))
+	}
+}
+
+func TestConsentsAnnotationMustBeBound(t *testing.T) {
+	h := "sha256:" + strings.Repeat("ab", 32)
+	withConsents := func(v string) []findings.Finding {
+		text := strings.Replace(mpYAML("api", "shop", okSpec), "  namespace: shop\n",
+			"  namespace: shop\n  annotations:\n    policy.nomothetes.io/consents: "+v+"\n", 1)
+		return lintText(t, "p.yaml", text, Options{})
+	}
+	// The bound form, as nomo apply writes it and PR.md prints it. An entry
+	// bound to other content is well-formed; lint --changed decides whether
+	// it matches the change (T9).
+	if fs := withConsents("deny-l7@" + h + ",inconclusive@" + h + ",narrowing@sha256:" + strings.Repeat("0", 64)); len(fs) != 0 {
+		t.Fatalf("a bound value is well-formed: %v", fs)
+	}
+	for v, want := range map[string]string{
+		"narrowing":                         "not bound to a spec hash",
+		"narrowing@sha256:ABC":              "is not sha256:<64 lowercase hex>",
+		"narrowing@" + h + ",,deny-l7@" + h: "empty entry",
+		"bogus@" + h:                        `unknown consent "bogus"`,
+	} {
+		f := find(withConsents(v), findings.SPEC002)
+		if !strings.HasPrefix(f.Observed.Detail, "policy.nomothetes.io/consents: ") || !strings.Contains(f.Observed.Detail, want) {
+			t.Errorf("%s: SPEC-002 = %+v, want %q", v, f, want)
+		}
 	}
 }
 
@@ -2834,8 +2865,11 @@ func annotationFindings(p v1alpha1.PolicyObject, f emit) []findings.Finding {
 		}
 	}
 	if v, ok := ann[v1alpha1.AnnotationConsents]; ok {
-		if _, err := findings.ParseConsents(v); err != nil || strings.Contains(v, " ") {
-			out = append(out, f(findings.SPEC002, v1alpha1.AnnotationConsents+": must be a comma-separated list of plan consents without spaces"))
+		// Entries are <consent>@sha256:<hex>, bound to the spec they approve
+		// (M0.01-T13). The parser rejects whitespace, unknown consents,
+		// malformed hashes and the old unbound list.
+		if _, err := findings.ParseConsentAnnotation(v); err != nil {
+			out = append(out, f(findings.SPEC002, v1alpha1.AnnotationConsents+": "+err.Error()))
 		}
 	}
 	return out
@@ -2874,6 +2908,7 @@ feat(lint): lint policy documents offline
 Parse errors (SPEC-001), schema and CEL against the embedded bundles
 (SPEC-002), renderer refusals (SPEC-003), static Cilium checks,
 BYPASS-001 and malformed annotations, filtered through the ignore file.
+A consents annotation must bind each entry to a spec hash.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -3379,9 +3414,13 @@ EOF
 
 `Changed` diffs BASE against the working tree (`git diff --name-status -z --no-renames BASE`, plus untracked files), reads each changed file's BASE version in one batch and its working-tree version without following symlinks, and matches policies by identity: the layout cluster (or the path, outside the layout), kind, namespace and name. Per-cluster copies of one policy therefore stay apart. For each identity whose spec changed it calls `classify.Classify`, with `EarlierResourceHashes` read from up to `HistoryLimit` (100) BASE commits that touched the file, and turns the labels into findings: CLS-001 (one per change, listing every measured label), CLS-002, CLS-003 and REV-001, plus CNP-010 for new candidate content next to a resource. It also runs `Documents` on the changed files (with the BASE workspace) and adds CFG-001 when `nomothetes.yaml` or `.nomo/ignore.yaml` changed. The BASE ignore file filters the result.
 
+Consents (design §16.3 item 3, decided 2026-12-03): `HonouredConsents` returns the entries of the new file's `policy.nomothetes.io/consents` annotation whose hash equals `render.DesiredSpecHash` of that file's spec, minus `unshadowed`. `findings.ApplyConsents` then clears CLS-002 and CLS-003 only, because only their catalogue entries take `narrowing` and `deny-l7`. CLS-001 takes `unshadowed`, which is dropped, and the EVAL-* codes that take `inconclusive` never come from lint. An entry kept from an earlier pull request names that pull request's content, so it never approves this change. An unconsented CLS-002 or CLS-003 ends with the exact line that would clear this change's CLS-002 and CLS-003 findings, as PR.md prints it. When the file keeps an entry for the same consent bound to other content, the detail says so. Only a human adds the line.
+
 In CI, check out the pull request's merge commit (the `actions/checkout` default) with full history, so `git diff BASE` shows exactly what merging would change and the history for Revert exists.
 
-DESIGN DEVIATION: the `policy.nomothetes.io/consents` annotation clears CLS-002 and CLS-003 (never CLS-001; `unshadowed` is dropped). Parse errors count only for files under the layout's fixed prefix, and a working-tree symlink is SPEC-001, never followed.
+Not a deviation: a consent names `render.DesiredSpecHash`, which covers `spec.resource` and `spec.candidate` together, as design §16.3 item 3 says (clarified 2026-12-03; M0.01 Appendix B item 18, resolved).
+
+DESIGN DEVIATION: parse errors count only for files under the layout's fixed prefix, and a working-tree symlink is SPEC-001, never followed.
 
 DESIGN DEVIATION: CFG-001 is raised for any change to `nomothetes.yaml`, not only to `clusters`, `class` or `gates` as design §6 says. `layout` decides which applier and LAYOUT-001 rule a file falls under, and `waves` decides WAVE-001, so changes to them deserve the same review.
 
@@ -3465,8 +3504,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nomothetes/nomothetes/api/v1alpha1"
 	"github.com/nomothetes/nomothetes/internal/classify"
 	"github.com/nomothetes/nomothetes/internal/findings"
+	"github.com/nomothetes/nomothetes/internal/manifest"
+	"github.com/nomothetes/nomothetes/internal/render"
 	"github.com/nomothetes/nomothetes/internal/workspace"
 )
 
@@ -3554,20 +3596,87 @@ func TestChangedWidenOnlyPasses(t *testing.T) {
 	}
 }
 
+// specHash is render.DesiredSpecHash of the one policy in text.
+func specHash(t *testing.T, text string) string {
+	t.Helper()
+	docs := manifest.Parse("p.yaml", []byte(text))
+	if len(docs) != 1 || docs[0].Policy == nil {
+		t.Fatalf("want one policy: %+v", docs)
+	}
+	h, err := render.DesiredSpecHash(docs[0].Policy.PolicySpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// consentsLine is the annotation line that binds cs to the spec of text, as
+// PR.md prints it and a human adds it.
+func consentsLine(t *testing.T, text string, cs ...findings.Consent) string {
+	t.Helper()
+	b, err := findings.BindConsents(cs, specHash(t, text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v1alpha1.AnnotationConsents + ": " + findings.FormatConsentAnnotation(b)
+}
+
 func TestChangedNarrowingAndConsentAnnotation(t *testing.T) {
 	r := newRepo(t)
 	r.write("nomothetes.yaml", repoWS)
 	r.write(mpPath, resourceMP(widerSpec, "", ""))
 	r.commit("enforce")
-	r.write(mpPath, resourceMP(okSpec, "", ""))
+	narrowed := resourceMP(okSpec, "", "")
+	r.write(mpPath, narrowed)
 	f := find(r.changed("main").Findings, findings.CLS002)
-	if f.Code == "" || f.Consented {
-		t.Fatalf("CLS-002 = %+v", f)
+	want := "; to consent, a human adds the line " + consentsLine(t, narrowed, findings.ConsentNarrowing)
+	if f.Code == "" || f.Consented || !strings.HasSuffix(f.Observed.Detail, want) {
+		t.Fatalf("CLS-002 = %+v, want a detail ending in %q", f, want)
 	}
-	r.write(mpPath, resourceMP(okSpec, "", "policy.nomothetes.io/consents: narrowing,unshadowed\n"))
+	r.write(mpPath, resourceMP(okSpec, "", consentsLine(t, narrowed, findings.ConsentNarrowing, findings.ConsentUnshadowed)+"\n"))
 	f = find(r.changed("main").Findings, findings.CLS002)
-	if !f.Consented {
-		t.Fatalf("the consents annotation must clear CLS-002: %+v", f)
+	if !f.Consented || strings.Contains(f.Observed.Detail, "to consent") {
+		t.Fatalf("an entry bound to this spec must clear CLS-002: %+v", f)
+	}
+	// The unbound list of earlier drafts is malformed and clears nothing.
+	r.write(mpPath, resourceMP(okSpec, "", "policy.nomothetes.io/consents: narrowing\n"))
+	res := r.changed("main")
+	if find(res.Findings, findings.CLS002).Consented || !strings.Contains(find(res.Findings, findings.SPEC002).Observed.Detail, "not bound to a spec hash") {
+		t.Fatalf("an unbound consent must be SPEC-002 and clear nothing: %+v", res.Findings)
+	}
+}
+
+// denySpec adds a deny rule to okSpec. Changing a deny rule is DenyOrL7 (CLS-003).
+const denySpec = okSpec + "ingressDeny: [{fromEntities: [world]}]\n"
+
+func TestChangedKeptConsentDoesNotApproveALaterChange(t *testing.T) {
+	r := newRepo(t)
+	r.write("nomothetes.yaml", repoWS)
+	r.write(mpPath, resourceMP(widerSpec, "", ""))
+	r.commit("enforce")
+	// A first pull request narrows the policy and adds a deny rule. The human
+	// adds the line bound to that spec, and the pull request merges.
+	approved := resourceMP(denySpec, "", "")
+	kept := consentsLine(t, approved, findings.ConsentDenyL7, findings.ConsentNarrowing) + "\n"
+	r.write(mpPath, resourceMP(denySpec, "", kept))
+	res := r.changed("main")
+	if !find(res.Findings, findings.CLS002).Consented || !find(res.Findings, findings.CLS003).Consented {
+		t.Fatalf("the bound line must clear CLS-002 and CLS-003: %+v", res.Findings)
+	}
+	r.commit("narrow and deny, with consents")
+	// A later pull request narrows again and changes the deny rule, keeping
+	// the line. The line names the approved content, not this change.
+	later := strings.Replace(strings.Replace(denySpec, `"8080"`, `"8081"`, 1), "[world]", "[cluster]", 1)
+	r.write(mpPath, resourceMP(later, "", kept))
+	res = r.changed("main")
+	for _, code := range []findings.Code{findings.CLS002, findings.CLS003} {
+		f := find(res.Findings, code)
+		if f.Code == "" || f.Consented || !strings.Contains(f.Observed.Detail, "entry approves other content") {
+			t.Errorf("a kept entry must not clear %s: %+v", code, f)
+		}
+	}
+	if findings.ExitCode(res.Findings, findings.FailOnBlocking) != 1 {
+		t.Fatalf("the later change must block: %+v", res.Findings)
 	}
 }
 
@@ -3575,10 +3684,11 @@ func TestChangedUnshadowedConsentNeverClearsCLS001(t *testing.T) {
 	r := newRepo(t)
 	r.write("nomothetes.yaml", repoWS)
 	r.commit("workspace")
-	r.write(mpPath, resourceMP(okSpec, "", "policy.nomothetes.io/consents: unshadowed\n"))
-	f := find(r.changed("main").Findings, findings.CLS001)
-	if f.Code == "" || f.Consented {
-		t.Fatalf("CLS-001 = %+v", f)
+	first := resourceMP(okSpec, "", "")
+	r.write(mpPath, resourceMP(okSpec, "", consentsLine(t, first, findings.ConsentUnshadowed)+"\n"))
+	res := r.changed("main")
+	if f := find(res.Findings, findings.CLS001); f.Code == "" || f.Consented || has(res.Findings, findings.SPEC002) {
+		t.Fatalf("a bound unshadowed entry must not clear CLS-001: %+v", res.Findings)
 	}
 }
 
@@ -4121,21 +4231,79 @@ func changeFindings(c Change, res classify.Result, line int) []findings.Finding 
 		f.Line = line
 		out = append(out, f)
 	}
-	return findings.ApplyConsents(out, annotatedConsents(c.New))
+	return consentHints(findings.ApplyConsents(out, HonouredConsents(c.New)), c.New)
 }
 
-// annotatedConsents returns the consents in the policy's consents annotation,
-// minus `unshadowed`: an annotation the author writes can never stand in for
-// measured evidence (design principle 3).
-func annotatedConsents(p v1alpha1.PolicyObject) []findings.Consent {
+// HonouredConsents returns the consents that the policy's
+// policy.nomothetes.io/consents annotation gives its current spec: the
+// entries bound to render.DesiredSpecHash of that spec (design §16.3 item
+// 3), minus `unshadowed`, because an annotation a person writes can never
+// stand in for measured evidence (design principle 3). An entry kept from an
+// earlier change names other content and is not honoured, so a later change
+// to spec.resource or spec.candidate needs a new entry. A malformed
+// annotation (SPEC-002) or a spec that cannot be hashed gives none.
+// `inconclusive` is returned like any other consent: it clears only the
+// EVAL-* codes, which lint and verify never emit, and never VER-001.
+func HonouredConsents(p v1alpha1.PolicyObject) []findings.Consent {
 	if p == nil {
 		return nil
 	}
-	cs, err := findings.ParseConsents(p.GetAnnotations()[v1alpha1.AnnotationConsents])
+	entries, err := findings.ParseConsentAnnotation(p.GetAnnotations()[v1alpha1.AnnotationConsents])
 	if err != nil {
 		return nil
 	}
+	cs := findings.ConsentsFor(entries, desiredHash(p))
 	return slices.DeleteFunc(cs, func(c findings.Consent) bool { return c == findings.ConsentUnshadowed })
+}
+
+// desiredHash is render.DesiredSpecHash of the policy's spec, or "" when it
+// cannot be computed ("" matches no consent).
+func desiredHash(p v1alpha1.PolicyObject) string {
+	h, err := render.DesiredSpecHash(p.PolicySpec())
+	if err != nil {
+		return ""
+	}
+	return h
+}
+
+// consentHints adds to each CLS-002 or CLS-003 finding that is not consented
+// the exact annotation line that consents to this change's CLS-002 and CLS-003
+// findings, as `nomo gitops write` prints it in PR.md, and says when the
+// file's entry for that consent approves other content. Only the human who
+// approves the change adds the line (design §16.3 item 3); the plugin's hook
+// asks before Claude writes it.
+func consentHints(fs []findings.Finding, p v1alpha1.PolicyObject) []findings.Finding {
+	h := ""
+	if p != nil {
+		h = desiredHash(p)
+	}
+	var needed []findings.Consent
+	missing := false
+	for _, f := range fs {
+		if f.Code == findings.CLS002 || f.Code == findings.CLS003 {
+			needed = append(needed, f.Consent)
+			missing = missing || !f.Consented
+		}
+	}
+	if !missing || h == "" {
+		return fs
+	}
+	bound, err := findings.BindConsents(needed, h)
+	if err != nil {
+		return fs
+	}
+	line := v1alpha1.AnnotationConsents + ": " + findings.FormatConsentAnnotation(bound)
+	entries, _ := findings.ParseConsentAnnotation(p.GetAnnotations()[v1alpha1.AnnotationConsents])
+	for i, f := range fs {
+		if (f.Code != findings.CLS002 && f.Code != findings.CLS003) || f.Consented {
+			continue
+		}
+		if slices.ContainsFunc(entries, func(b findings.BoundConsent) bool { return b.Consent == f.Consent }) {
+			fs[i].Observed.Detail += "; the file's " + string(f.Consent) + " entry approves other content"
+		}
+		fs[i].Observed.Detail += "; to consent, a human adds the line " + line
+	}
+	return fs
 }
 
 // measuredEvidenceDetail explains, offline, why a label that needs measured
@@ -4189,7 +4357,18 @@ func layoutPrefix(ws *workspace.Workspace) string {
 go test ./internal/lint/
 ```
 
-Expected: `ok  	github.com/nomothetes/nomothetes/internal/lint`. The suite creates about fifteen small Git repositories and takes a few seconds.
+Expected: `ok  	github.com/nomothetes/nomothetes/internal/lint`. The suite creates about sixteen small Git repositories and takes a few seconds.
+
+To see that the binding is what clears the kept consent, make `HonouredConsents` honour every entry whatever its hash: replace its line `cs := findings.ConsentsFor(entries, desiredHash(p))` with
+
+```go
+	var cs []findings.Consent
+	for _, e := range entries {
+		cs = append(cs, e.Consent)
+	}
+```
+
+and run `go test -run Consent ./internal/lint/`. Expected: `--- FAIL: TestChangedKeptConsentDoesNotApproveALaterChange` with `a kept entry must not clear CLS-002` and `a kept entry must not clear CLS-003`. Put the line back as Step 5 has it and run `go test ./internal/lint/` again. Expected: `ok`.
 
 **Step 7: Commit.**
 
@@ -4203,8 +4382,10 @@ feat(lint): label every changed policy against the Git base
 lint --changed reads the workspace, ignore file and history from BASE,
 matches policies per layout cluster, classifies each change and adds
 CLS-*, REV-001, CNP-010 and CFG-001. Working-tree symlinks are never
-followed. The consents annotation clears CLS-002 and CLS-003, never
-CLS-001.
+followed. A consents entry clears CLS-002 or CLS-003, never CLS-001,
+and only when it is bound to the changed file's DesiredSpecHash, so a
+kept entry never approves a later change. An unconsented CLS-002 or
+CLS-003 names the line a human adds.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -4214,7 +4395,9 @@ EOF
 
 DESIGN DEVIATION: new code `VER-001`, severity `inconclusive` (exit 3): verify read a live policy whose status it cannot trust. M0.01 rule 1 allows new exported identifiers only in new files, so the entry is appended to `Catalogue` by `init` in its own file.
 
-M0.07-T1 adds WAVE-002 and OWN-001 another way: it edits M0.01's `catalogue.go` in a CONTRACT CHANGE commit. Both ways compile and pass together (M0.08's review replayed them). The order of `Catalogue` then depends on `init` order, so it is not part of any contract. No test may assume that `Catalogue` is sorted or in a fixed order: find entries with `Lookup`, as the test below does, and compare sets, not slices. M0.01's `TestCatalogueIsWellFormed` already rejects a duplicate code. M0.07-T1 may move this entry into `catalogue.go` in its contract commit; it must then delete `catalogue_verify.go` in the same commit (otherwise `VER001` is declared twice and the package does not build). `catalogue_verify_test.go` keeps passing unchanged, because it uses only `Lookup`, `New` and `ExitCode`.
+VER-001 takes no consent. Design §16.3 item 4 adds `--accept inconclusive` for check's cannot-evaluate results only (EVAL-001 to EVAL-004). A trust finding keeps its own rule: the operator must catch up, and verify runs again. M0.01's `TestCatalogueIsWellFormed` forbids a consent on any inconclusive code outside EVAL-*. The test below also checks that every plan consent leaves VER-001 unconsented and not `Cleared`.
+
+M0.07-T1 adds WAVE-002 and OWN-001 another way: it edits M0.01's `catalogue.go` in a CONTRACT CHANGE commit. Both ways compile and pass together (M0.08's review replayed them). The order of `Catalogue` then depends on `init` order, so it is not part of any contract. No test may assume that `Catalogue` is sorted or in a fixed order: find entries with `Lookup`, as the test below does, and compare sets, not slices. M0.01's `TestCatalogueIsWellFormed` already rejects a duplicate code. M0.07-T1 may move this entry into `catalogue.go` in its contract commit; it must then delete `catalogue_verify.go` in the same commit (otherwise `VER001` is declared twice and the package does not build). `catalogue_verify_test.go` keeps passing unchanged, because it uses only M0.01's `Lookup`, `New`, `ApplyConsents`, `PlanConsents`, `Cleared` and `ExitCode`.
 
 **Files:**
 - Create: `internal/findings/catalogue_verify.go`
@@ -4238,6 +4421,16 @@ func TestVER001IsInconclusive(t *testing.T) {
 		t.Fatal("VER-001 must map to exit 3")
 	}
 }
+
+// Design §16.3 item 4: `inconclusive` clears only the EVAL-* codes. A trust
+// finding keeps its own rule, so no consent, from --accept or from the
+// consents annotation, lets a VER-001 run pass.
+func TestNoConsentClearsVER001(t *testing.T) {
+	fs := ApplyConsents([]Finding{New(VER001, Observed{})}, PlanConsents)
+	if fs[0].Consented || Cleared(fs, FailOnBlocking) || ExitCode(fs, FailOnBlocking) != 3 {
+		t.Fatalf("VER-001 with every consent = %+v", fs)
+	}
+}
 ```
 
 **Step 2: Run it and watch it fail.**
@@ -4256,14 +4449,15 @@ Expected: a build failure, `undefined: VER001`.
 package findings
 
 // VER001 is new in M0.05: `verify` read a live policy whose status it cannot
-// trust, so the gate is inconclusive (exit 3), never a pass.
+// trust, so the gate is inconclusive (exit 3), never a pass. It takes no
+// consent: `inconclusive` clears only the EVAL-* codes (design §16.3 item 4).
 const VER001 Code = "VER-001"
 
 // init appends VER-001 to Catalogue. Catalogue order is not a contract;
 // callers find entries with Lookup.
 func init() {
 	Catalogue = append(Catalogue, Entry{VER001, Inconclusive, "", "M0", "Live status cannot be trusted",
-		"verify read the live policy, but its status was not written only by the operator's field manager, or status.observedGeneration or a condition's observedGeneration differs from metadata.generation. The promotion record cannot be checked until the operator catches up."})
+		"verify read the live policy, but its status was not written only by the operator's field manager, or status.observedGeneration or a condition's observedGeneration differs from metadata.generation. The promotion record cannot be checked until the operator catches up. No consent clears it, inconclusive included: run verify again once the operator has reconciled the current generation."})
 }
 ```
 
@@ -4291,6 +4485,8 @@ make lint
 git add internal/findings/catalogue_verify.go internal/findings/catalogue_verify_test.go
 git commit -F - <<'EOF'
 feat(findings): add VER-001 for live status verify cannot trust
+
+VER-001 takes no consent; inconclusive clears only the EVAL-* codes.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -4840,6 +5036,8 @@ EOF
 2. Otherwise an `accepted` annotation is checked by T12's `bypass`.
 3. A satisfied requirement is CLS-001 with `consented: true` and the reason in the detail; an unsatisfied one is CLS-001 listing every reason.
 
+Consents come from `lint.Changed` (T9), so verify honours a `policy.nomothetes.io/consents` entry only when its hash equals `render.DesiredSpecHash` of the changed file in the checked-out merge commit (design §16.3 item 3). An entry kept from an earlier pull request clears nothing, and an unbound value is SPEC-002, a gate code. verify applies no consent to its own CLS-001 and VER-001. An `inconclusive` entry, which `nomo apply` writes after `plan --accept inconclusive`, is honoured but clears nothing here: VER-001 has no consent, so a run with VER-001 exits 3 (design §16.3 item 4; T10). The two consent tests below pin both rules.
+
 DESIGN DEVIATION: `verify` gates on `GateCodes` only (SPEC-001 to SPEC-003, LAYOUT-001, CNP-006, CNP-010, CLS-002, CLS-003, REV-001, BYPASS-001, CFG-001, plus CLS-001 and VER-001), not on CNP-005, CNP-008, CNP-013 or CNP-014, which depend on other policies or on a Cilium minor the repository does not record. It contacts a cluster only for a change with a promotion record.
 
 **Files:**
@@ -4860,6 +5058,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -4871,6 +5070,7 @@ import (
 	"github.com/nomothetes/nomothetes/api/v1alpha1"
 	"github.com/nomothetes/nomothetes/internal/findings"
 	"github.com/nomothetes/nomothetes/internal/lint"
+	"github.com/nomothetes/nomothetes/internal/manifest"
 	"github.com/nomothetes/nomothetes/internal/render"
 	"github.com/nomothetes/nomothetes/internal/workspace"
 )
@@ -5133,6 +5333,82 @@ func TestOnlyGateCodesAreReported(t *testing.T) {
 		if f.Code == findings.CNP004 {
 			t.Fatalf("CNP-004 is not a gate code: %+v", f)
 		}
+	}
+}
+
+// specHash is render.DesiredSpecHash of the one policy in text: the hash a
+// consents entry must name.
+func specHash(t *testing.T, text string) string {
+	t.Helper()
+	docs := manifest.Parse(mpPath, []byte(text))
+	if len(docs) != 1 || docs[0].Policy == nil {
+		t.Fatalf("want one policy: %+v", docs)
+	}
+	h, err := render.DesiredSpecHash(docs[0].Policy.PolicySpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// commitAll commits the working tree of dir.
+func commitAll(t *testing.T, dir, msg string) {
+	t.Helper()
+	cmd := exec.Command("git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-am", msg)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v\n%s", err, out)
+	}
+}
+
+func TestConsentsMustBeBoundToTheChangedSpec(t *testing.T) {
+	dir := promotionRepo(t, nil)
+	commitAll(t, dir, "promote")
+	// Changing an existing allow rule is Narrowing (CLS-002); no cluster is read.
+	narrowed := func(ann map[string]string) string {
+		return strings.Replace(mp(true, false, ann), "{app: web}", "{app: web2}", 1)
+	}
+	for name, c := range map[string]struct {
+		consents string
+		cleared  bool
+	}{
+		"bound to this change":          {"narrowing@" + specHash(t, narrowed(nil)), true},
+		"kept for the promoted content": {"narrowing@" + specHash(t, mp(true, false, nil)), false},
+		"unbound":                       {"narrowing", false},
+	} {
+		text := narrowed(map[string]string{v1alpha1.AnnotationConsents: c.consents})
+		if err := os.WriteFile(filepath.Join(dir, mpPath), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := run(t, dir, nil, nil, nil)
+		var f findings.Finding
+		for _, g := range res.Findings {
+			if g.Code == findings.CLS002 {
+				f = g
+			}
+		}
+		exit := findings.ExitCode(res.Findings, findings.FailOnBlocking)
+		if f.Code == "" || f.Consented != c.cleared || (exit == 0) != c.cleared {
+			t.Errorf("%s: exit %d, findings = %+v", name, exit, res.Findings)
+		}
+	}
+}
+
+func TestInconclusiveConsentNeverClearsVER001(t *testing.T) {
+	// An inconclusive entry bound to this very spec, as nomo apply writes it
+	// after plan --accept inconclusive (design §16.3 item 4).
+	ann := map[string]string{
+		v1alpha1.AnnotationPromotion: record(t, "uid-prod"),
+		v1alpha1.AnnotationConsents:  "inconclusive@" + specHash(t, mp(true, false, nil)),
+	}
+	res := run(t, promotionRepo(t, ann), &fakeCluster{uid: "uid-prod", policy: livePolicy(t, "kubectl-edit", 4)}, nil, nil)
+	if len(res.Changes) != 1 || !slices.Contains(lint.HonouredConsents(res.Changes[0].New), findings.ConsentInconclusive) {
+		t.Fatalf("the entry is bound to this spec, so lint honours it: %+v", res.Changes)
+	}
+	f := cls001(t, res)
+	if f.Code != findings.VER001 || f.Consented || findings.Cleared(res.Findings, findings.FailOnBlocking) ||
+		findings.ExitCode(res.Findings, findings.FailOnBlocking) != 3 {
+		t.Fatalf("inconclusive must never clear VER-001: %+v", res.Findings)
 	}
 }
 ```
@@ -5435,7 +5711,9 @@ feat(verify): gate measured-evidence labels on live operator status
 
 A promotion record must match its layout cluster's UID, the live
 policy and trusted status; M0 has no evidence, so only an approved
-accepted annotation passes. Untrusted status is VER-001 (exit 3).
+accepted annotation passes. Untrusted status is VER-001 (exit 3), and
+no consent clears it. A consents entry clears CLS-002 or CLS-003 only
+when it is bound to the changed file's spec.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 EOF
@@ -7102,7 +7380,7 @@ Expected: `git ls-files -s` shows mode `100755` for both scripts.
 
 ### M0.05-T18: The Action's README
 
-The README is what users copy: pin by SHA, run lint as advisory and verify as the required check, trigger on `pull_request_review`, check out with full history, give `verify` a read-only kubeconfig, and use a token with organisation members access for team approvers. `actions/checkout` is pinned to v7.0.1 (`3d3c42e5aac5ba805825da76410c181273ba90b1`, released 2026-07-20).
+The README is what users copy: pin by SHA, run lint as advisory and verify as the required check, trigger on `pull_request_review`, check out with full history, give `verify` a read-only kubeconfig, and use a token with organisation members access for team approvers. Its consents section follows design §16.3 items 3 and 4. A human adds the bound line that PR.md or the finding prints, the line approves only the content it names, and no consent clears VER-001. `actions/checkout` is pinned to v7.0.1 (`3d3c42e5aac5ba805825da76410c181273ba90b1`, released 2026-07-20).
 
 **Files:**
 - Create: `action/README.md`
@@ -7224,29 +7502,44 @@ pull request's author or the promoter.
 ## Consents for narrowing and deny or L7 changes
 
 `verify` blocks a change labelled Narrowing (CLS-002) or DenyOrL7 (CLS-003)
-unless the policy's `policy.nomothetes.io/consents` annotation lists
-`narrowing` or `deny-l7` (comma-separated, no spaces). Reviewers see the
-annotation in the diff. It never clears CLS-001: measured evidence cannot be
-replaced by text the author writes.
+unless the policy's `policy.nomothetes.io/consents` annotation has a
+`narrowing` or `deny-l7` entry bound to the changed content. Each entry is
+`<consent>@sha256:<hash>`, where the hash covers the policy's
+`spec.resource` and `spec.candidate`. Reviewers see the line in the diff.
+The annotation never clears CLS-001: measured evidence cannot be replaced
+by text the author writes.
 
-You add the annotation to the policy file yourself, in the pull request.
-The `PR.md` that `nomo gitops write` produces lists each CLS-002 and CLS-003
-finding with the exact value to add, for example:
+The human who approves the change adds the line to the policy file, in the
+pull request. Copy it exactly from the `PR.md` that `nomo gitops write`
+produces, or from the end of the CLS-002 or CLS-003 finding, which says
+`to consent, a human adds the line ...`. For example:
 
     metadata:
       annotations:
-        policy.nomothetes.io/consents: deny-l7,narrowing
+        policy.nomothetes.io/consents: deny-l7@sha256:<64 hex>,narrowing@sha256:<64 hex>
 
-`nomo gitops write` keeps the annotation when it rewrites the file later. It
-never copies consents from a plan file.
+The line approves only the content it names. `nomo gitops write` keeps it
+when it rewrites the file later, but never writes or updates it. Any later
+change to `spec.resource` or `spec.candidate`, other than to their
+metadata, changes the hash, so the kept entries clear nothing. A later
+CLS-002 or CLS-003 finding then says that the file's entry approves other
+content, and a human adds a new line for the new content. An unbound
+value such as `deny-l7,narrowing` is malformed (SPEC-002). The Nomothetes
+Claude Code plugin asks before Claude adds or changes this line: only a
+human gives a consent.
+
+An `inconclusive` entry records `nomo plan --accept inconclusive`, which
+covers only the findings `nomo check` cannot evaluate (EVAL-001 to EVAL-004).
+`nomo apply` writes it. `verify` reports none of those findings, and no
+consent clears VER-001.
 
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | pass |
-| 1 | a blocking finding (for example CLS-001: measured evidence missing) |
-| 3 | inconclusive (VER-001: the live status is not written by the operator for this generation) |
+| 1 | a blocking finding (for example CLS-001: measured evidence missing, or CLS-002 without a bound consent) |
+| 3 | inconclusive (VER-001: the live status is not written by the operator for this generation). No consent clears it; run `verify` again once the operator has reconciled the policy |
 | 4 | environment (cluster unreachable, reviews unreadable, missing token) |
 
 `verify` honours `--fail-on`, but leave it at the default: warnings include
@@ -7354,7 +7647,45 @@ Expected:
 - `::error file=nomothetes/dev-us/shop/ciliumnetworkpolicy-api.yaml,line=1,title=CLS-001::Change needs measured evidence: FirstPolicy: no promotion record`, then `nomo LintResult: exit 1 (blocking)`, stderr `nomo: exit 1 (blocking)`, then `exit=1`.
 - `"exitCode":1`: without measured evidence or an approved bypass, a promotion fails the gate in M0.
 
-**Step 5: Binary size.** `ls -l bin/nomo`. Expected: about 53 MB, up from about 40 MB; the embedded CRDs (2.4 MB of YAML) and the CEL libraries account for the difference.
+**Step 5: Consents bound to content, end to end** (design §16.3 item 3). A policy is narrowed twice. The first narrowing gets the line the CLS-002 finding prints, and the second keeps that line.
+
+```bash
+NOMO="$PWD/bin/nomo"
+D="$(mktemp -d)"
+mkdir -p "$D/nomothetes/dev-us/shop"
+cat > "$D/nomothetes.yaml" <<'EOF'
+clusters:
+- {name: dev-us, context: kind-nomo, class: dev, delivery: direct, clusterUID: u1}
+EOF
+F="$D/nomothetes/dev-us/shop/ciliumnetworkpolicy-api.yaml"
+policy() { # $1: the app label of the allowed peer; $2: an optional annotation line
+  printf 'apiVersion: policy.nomothetes.io/v1alpha1\nkind: ManagedPolicy\nmetadata:\n  name: api\n  namespace: shop\n'
+  if [ -n "${2:-}" ]; then printf '  annotations:\n    %s\n' "$2"; fi
+  printf 'spec:\n  resource:\n    apiVersion: cilium.io/v2\n    kind: CiliumNetworkPolicy\n    metadata: {name: api}\n    spec:\n      endpointSelector: {matchLabels: {app: api}}\n      ingress: [{fromEndpoints: [{matchLabels: {app: %s}}]}]\n' "$1"
+}
+commit() { git -C "$D" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -qm "$1"; }
+git -C "$D" init -q -b main
+policy web > "$F"
+git -C "$D" add -A && commit enforce
+policy web2 > "$F"
+LINE="$(cd "$D" && "$NOMO" lint --changed main -o json 2>/dev/null | grep -o 'policy.nomothetes.io/consents: [a-z0-9@:,-]*' | head -n 1)"
+echo "$LINE"
+policy web2 "$LINE" > "$F"
+(cd "$D" && "$NOMO" verify --changed main -o json 2>/dev/null | grep -o '"exitCode":[0-9]')
+git -C "$D" add -A && commit narrow
+policy web3 "$LINE" > "$F"
+(cd "$D" && "$NOMO" verify --changed main -o json 2>/dev/null | grep -o '"exitCode":[0-9]')
+(cd "$D" && "$NOMO" lint --changed main -o table 2>/dev/null; echo "exit=$?")
+rm -rf "$D"
+```
+
+Expected, in order:
+- `policy.nomothetes.io/consents: narrowing@sha256:fab267570472dc8b589ab85cfdd6628a3df7912000222a6ace9943eafc3586da`: the line for the first narrowing. The hash depends only on the content, so it is the same on every machine.
+- `"exitCode":0`: with that line added, verify passes the first narrowing.
+- `"exitCode":1`: the second narrowing keeps the line, which names the first narrowing's content.
+- A changes table with the `Narrowing` label, then a `blocking  CLS-002` row whose message ends `Narrowing: an existing allow rule is changed or removed; the file's narrowing entry approves other content; to consent, a human adds the line policy.nomothetes.io/consents: narrowing@sha256:6658097707384845ce982d867d7dd1f15d052abc948000439855c847a8a6edcd`, then `exit 1 (blocking)` and `exit=1`.
+
+**Step 6: Binary size.** `ls -l bin/nomo`. Expected: about 53 MB, up from about 40 MB; the embedded CRDs (2.4 MB of YAML) and the CEL libraries account for the difference.
 
 ## Done when
 
@@ -7362,44 +7693,19 @@ Expected:
 - [ ] `internal/bundles` embeds the six Cilium CRD files with the sha256 values of T1, and `TestNomothetesCRDsMatchConfig` passes (our CRDs equal `config/crd/bases`; `make bundles` refreshes them).
 - [ ] `Schema.Validate` reports unknown fields, schema errors, embedded metadata errors and CRD CEL failures for CNP, CCNP, ManagedPolicy and ClusterManagedPolicy, and Kafka is unknown only in the 1.20 bundle.
 - [ ] `classify.Classify` gives the label sets of the classifier tables, including syntactic WidenOnly, unparseable input as Narrowing, Revert and Removal as the only label, SelectorAdds for a new direction, and Narrowing (never WidenOnly) for an appended allow rule with `fromRequires`, `toRequires` or `authentication`.
-- [ ] `nomo lint FILE|DIR` reports SPEC-001 to SPEC-003, CNP-004, -005, -006, -008, -013, -014, BYPASS-001 and, with a workspace, LAYOUT-001, filtered by the ignore file.
-- [ ] `nomo lint --changed BASE` reads the workspace, ignore file and history from BASE (a change cannot add its own cluster, ignore entry or approver), refuses working-tree symlinks, and reports CLS-001 to CLS-003, REV-001, CNP-010 and CFG-001; the `consents` annotation clears CLS-002 and CLS-003 but never CLS-001.
-- [ ] `nomo verify --changed BASE` rejects a promotion record whose cluster UID differs from its directory's cluster, returns VER-001 (exit 3) for status not written by `nomothetes-operator` for the current generation, never passes a measured-evidence label in M0 without an `accepted` annotation approved on the head commit by a `gates.bypassApprovers` member who is neither the author nor the promoter, and exits 4 on environment problems.
+- [ ] `nomo lint FILE|DIR` reports SPEC-001 to SPEC-003, CNP-004, -005, -006, -008, -013, -014, BYPASS-001 and, with a workspace, LAYOUT-001, filtered by the ignore file. A `consents` value that `findings.ParseConsentAnnotation` rejects, including the unbound list, is SPEC-002.
+- [ ] `nomo lint --changed BASE` reads the workspace, ignore file and history from BASE (a change cannot add its own cluster, ignore entry or approver), refuses working-tree symlinks, and reports CLS-001 to CLS-003, REV-001, CNP-010 and CFG-001. A `consents` entry clears CLS-002 or CLS-003 only when its hash equals `render.DesiredSpecHash` of the changed file's spec (`lint.HonouredConsents`); it never clears CLS-001. A kept entry for other content clears nothing (`TestChangedKeptConsentDoesNotApproveALaterChange`, mutation-checked in T9). An unconsented CLS-002 or CLS-003 ends with the exact line a human adds.
+- [ ] `nomo verify --changed BASE` rejects a promotion record whose cluster UID differs from its directory's cluster, returns VER-001 (exit 3) for status not written by `nomothetes-operator` for the current generation, never passes a measured-evidence label in M0 without an `accepted` annotation approved on the head commit by a `gates.bypassApprovers` member who is neither the author nor the promoter, and exits 4 on environment problems. It honours consents only when they are bound to the changed spec, and no consent, `inconclusive` included, clears VER-001 (T10, T13; T19 Step 5 shows it end to end).
 - [ ] `-o github` output escapes properties and data, and BYPASS-001 is the top line in table and github formats, in the one M0 form `GATE BYPASSED BY ANNOTATION: <text> (<object>)` that `TestWriteBypassBanner` pins.
 - [ ] No test assumes a sorted or fixed-order `findings.Catalogue` (T10's grep prints `none`); VER-001 is found through `Lookup`.
-- [ ] `action/action.yml` pins `actions/setup-go` by full SHA, passes every input through `env:`, and the Action builds `nomo` from its commit or downloads it with a matching sha256; the README says cosign arrives with M2.
+- [ ] `action/action.yml` pins `actions/setup-go` by full SHA, passes every input through `env:`, and the Action builds `nomo` from its commit or downloads it with a matching sha256; the README says cosign arrives with M2, that a human adds the bound consents line (from PR.md or the finding), that the line approves only the content it names, and that no consent clears VER-001.
 - [ ] Every commit message ends with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
 ## Open questions
 
 1. **Promoter identity.** A promotion record's `by` is a Kubernetes username; the bypass approver is a GitHub login. verify matches them by name only (T12). A verifiable link needs a mapping, for example a `gates.identities` map in `nomothetes.yaml`, which would be a CONTRACT CHANGE to M0.01's strict workspace schema. Owner decision.
-2. **Consents in GitOps (index open question 3).** This plan makes the `consents` annotation clear CLS-002 and CLS-003 in CI. The plans are written for option (b), the recommended answer: the author adds the annotation by hand in the pull request; M0.07-T10's `gitops write` keeps an existing value and never copies the plan's consents (the plan file is untrusted); PR.md lists each CLS-002 and CLS-003 finding with the exact annotation value; M0.08's hook keeps asking when Claude adds or changes the line. Nothing in this plan changes under (a) or (b). If the owner chooses otherwise:
-   - (a) `gitops write` writes `findings.FormatConsents` of the plan's consents minus `unshadowed`. Only M0.07-T10 and T18's README paragraph "You add the annotation ..." change; replace that paragraph with "`nomo gitops write` writes the consents you gave `nomo plan --accept`, except `unshadowed`."
-   - (c) verify stops gating on CLS-002 and CLS-003 and leaves them to review; `lint --changed` keeps reporting them. In T13, first add this test to `internal/verify/verify_test.go` and watch it fail with `verify must leave CLS-002 to review`:
-
-     ```go
-     func TestNarrowingIsLeftToReview(t *testing.T) {
-     	dir := promotionRepo(t, nil)
-     	cmd := exec.Command("git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-am", "promote")
-     	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
-     	if out, err := cmd.CombinedOutput(); err != nil {
-     		t.Fatalf("git commit: %v\n%s", err, out)
-     	}
-     	// Changing an existing allow rule is Narrowing (CLS-002).
-     	narrowed := strings.Replace(mp(true, false, nil), "{app: web}", "{app: web2}", 1)
-     	if err := os.WriteFile(filepath.Join(dir, mpPath), []byte(narrowed), 0o644); err != nil {
-     		t.Fatal(err)
-     	}
-     	for _, f := range run(t, dir, nil, nil, nil).Findings {
-     		if f.Code == findings.CLS002 || f.Code == findings.CLS003 {
-     			t.Fatalf("verify must leave %s to review: %+v", f.Code, f)
-     		}
-     	}
-     }
-     ```
-
-     Then delete `findings.CLS002, findings.CLS003, ` from `GateCodes` in `internal/verify/verify.go` and run `go test ./internal/verify/` (expected: `ok`). Remove CLS-002 and CLS-003 from T13's DESIGN DEVIATION list, from the CLS-002 / CLS-003 row of "Findings this work package emits" (`lint --changed` only) and from decision 6. In T18, replace the README section "Consents for narrowing and deny or L7 changes" with: "`verify` does not gate on Narrowing (CLS-002) or DenyOrL7 (CLS-003). The advisory `lint` job reports them, and reviewers decide." M0.08's hook text, which says the annotation clears them in `verify`, then needs its own change.
-   - Residual risk under (b), for the owner to weigh: a consent stays in the file after the change it was written for, because `gitops write` keeps it. A later pull request that narrows the same policy again passes CLS-002 with no new line in the diff, because lint reads the annotation from the new file, not from the change. The finding is still reported as consented (`blocking (consented)` in table output, a warning annotation in `-o github`), so the reviewer can see it. Binding a consent to one change (for example, honouring it only when its value differs from BASE's, or adding the resource hash to the value) would change this plan and the annotation's format. Not done in M0.
+2. **Consents in GitOps (index open question 3): decided 2026-12-03 (design §16.3 item 3).** A human adds the `consents` line by hand in the pull request. Each entry is bound to `render.DesiredSpecHash` of the spec it approves, and `lint --changed` and `verify` honour it only when that hash matches the changed file (T9, T13). M0.07-T10's `gitops write` keeps an existing value, never writes one and prints the exact line in PR.md. Claude never writes it, and M0.08's hook asks when it tries. Options (a), `gitops write` copies the plan's consents, and (c), verify stops gating on CLS-002 and CLS-003, were not chosen, so their instructions are gone from this plan.
+   - The residual risk is resolved. Before the binding, a consent kept in the file after the change it was written for cleared CLS-002 on a later pull request that narrowed the same policy again, with no new line in the diff. Now the kept entry names the earlier content, so the later change is blocked until a human adds a line for the new content (`TestChangedKeptConsentDoesNotApproveALaterChange`, `TestConsentsMustBeBoundToTheChangedSpec`, T19 Step 5). What remains is by design. An entry approves exactly the content it names, so it is honoured again if a later change restores that exact spec. Such a change is usually a Revert, which needs no consent anyway.
 3. **Which Cilium minor CI should lint against.** The workspace does not record a Cilium minor per cluster, so lint and verify default to 1.20 and take `--cilium-minor`. A repository serving 1.18 and 1.20 clusters with Kafka rules needs two lint runs, or verify could read each cluster's minor from `nomothetes-info`. Owner or M0.07 decision.
 4. **`pull_request_review` and required checks.** The README tells users to run verify on `pull_request_review` so an approval re-runs it. Confirm on a real repository (M0.09 or the first dogfooding) that the re-run updates the required check on the pull request's head commit.
 5. **Team approvers need a second token.** The default `GITHUB_TOKEN` cannot list organisation team members. Documented; an alternative is to accept only user logins in M0.
