@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/nomothetes/nomothetes/api/v1alpha1"
 )
@@ -133,5 +135,94 @@ func TestReadFileRejectsLargeFiles(t *testing.T) {
 	}
 	if _, err := ReadFile(p); err == nil {
 		t.Fatal("a file over MaxFileBytes must be an error")
+	}
+}
+
+func TestParseRejectsCaseFoldedKeys(t *testing.T) {
+	const head = "apiVersion: policy.nomothetes.io/v1alpha1\nkind: ManagedPolicy\n"
+	const cnp = "{apiVersion: cilium.io/v2, kind: CiliumNetworkPolicy, metadata: {name: hidden}, spec: {endpointSelector: {}}}"
+	for _, c := range []struct{ name, yaml, field string }{
+		{"Spec only", head + "metadata: {name: x, namespace: shop}\nSpec: {candidate: " + cnp + "}\n", `"Spec"`},
+		{"spec and Spec", head + "metadata: {name: x, namespace: shop}\nspec: {resource: " + cnp + "}\nSpec: {candidate: " + cnp + "}\n", `"Spec"`},
+		{"metadata.Namespace", head + "metadata: {name: x, namespace: shop, Namespace: other}\nspec: {}\n", `"metadata.Namespace"`},
+		{"Kind", head + "Kind: ClusterManagedPolicy\nmetadata: {name: x, namespace: shop}\nspec: {}\n", `"Kind"`},
+	} {
+		docs := Parse("c.yaml", []byte(c.yaml))
+		if len(docs) != 1 || docs[0].Err == nil || docs[0].Policy != nil {
+			t.Fatalf("%s: a case-folded key must be an error: %+v", c.name, docs)
+		}
+		if !strings.Contains(docs[0].Err.Error(), c.field) {
+			t.Errorf("%s: err = %v, want it to name %s", c.name, docs[0].Err, c.field)
+		}
+	}
+}
+
+func TestParseDoesNotEchoKindlessDocuments(t *testing.T) {
+	for _, in := range []string{
+		`{"type":"service_account","private_key":"SECRETSECRET"}`,
+		"apiVersion: v1\nkind: 5\ndata: SECRETSECRET\n",
+	} {
+		docs := Parse("p.json", []byte(in))
+		if len(docs) != 1 || docs[0].Err == nil {
+			t.Fatalf("a document without a string kind must be an error: %+v", docs)
+		}
+		if strings.Contains(docs[0].Err.Error(), "SECRET") {
+			t.Errorf("Err quotes the document: %v", docs[0].Err)
+		}
+	}
+}
+
+func TestReadFileRejectsNonRegularFiles(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fifo, filepath.Join(dir, "x.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "d.yaml"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range []func() error{
+		func() error { _, err := ReadFile(fifo); return err },
+		func() error { _, err := ReadFile(filepath.Join(dir, "d.yaml")); return err },
+		func() error { _, err := ReadPaths([]string{dir}); return err },
+	} {
+		done := make(chan error, 1)
+		go func() { done <- read() }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Error("a FIFO or directory must be an error")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("reading a FIFO with no writer must not block")
+		}
+	}
+}
+
+func TestReadPathsFollowsSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "deploy", "policies")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "a.yaml"), []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "policies")
+	if err := os.Symlink(filepath.Join("deploy", "policies"), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("a.yaml", filepath.Join(target, "b.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	docs, err := ReadPaths([]string{link})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 2 || docs[0].Path != filepath.Join(link, "a.yaml") || docs[1].Path != filepath.Join(link, "b.yaml") {
+		t.Fatalf("a symlinked directory must be walked: %+v", docs)
 	}
 }

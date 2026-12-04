@@ -4,9 +4,9 @@
 package manifest
 
 import (
-	"bytes"
-	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,6 +15,8 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	sigsjson "sigs.k8s.io/json"
 	"sigs.k8s.io/yaml"
 
 	"github.com/nomothetes/nomothetes/api/v1alpha1"
@@ -87,6 +89,12 @@ func decode(path string, index, start int, lines []string) (Document, bool) {
 	}
 	obj := &unstructured.Unstructured{}
 	if err := obj.UnmarshalJSON(j); err != nil {
+		// apimachinery's missing-kind error quotes the whole document, and
+		// lint prints Err as finding text: a kind-less file of credentials
+		// would be echoed into the output and CI logs.
+		if runtime.IsMissingKind(err) {
+			err = errors.New("kind is missing or not a string")
+		}
 		d.Err = fmt.Errorf("document %d: %w", index, err)
 		return d, true
 	}
@@ -104,9 +112,21 @@ func decode(path string, index, start int, lines []string) (Document, bool) {
 		d.Err = fmt.Errorf("document %d: unknown kind %q in %s", index, gvk.Kind, v1alpha1.GroupVersion.Group)
 		return d, true
 	}
-	dec := json.NewDecoder(bytes.NewReader(j))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(p); err != nil {
+	// encoding/json matches keys to fields without regard to case, so a
+	// "Spec" or "metadata.Namespace" key would reach the typed policy while
+	// Object and the API server ignore it. sigs.k8s.io/json matches
+	// case-sensitively and reports such keys as unknown fields.
+	strict, err := sigsjson.UnmarshalStrict(j, p, sigsjson.DisallowDuplicateFields, sigsjson.DisallowUnknownFields)
+	if err == nil && len(strict) > 0 {
+		// One line, not errors.Join: findings sanitize newlines away, which
+		// would run the messages together.
+		msgs := make([]string, len(strict))
+		for i, e := range strict {
+			msgs[i] = e.Error()
+		}
+		err = errors.New(strings.Join(msgs, "; "))
+	}
+	if err != nil {
 		d.Err = fmt.Errorf("document %d: %w", index, err)
 		return d, true
 	}
@@ -114,18 +134,40 @@ func decode(path string, index, start int, lines []string) (Document, bool) {
 	return d, true
 }
 
-// ReadFile reads and parses one file of at most MaxFileBytes.
+// ReadFile reads and parses one regular file of at most MaxFileBytes.
+// Symlinks to regular files are followed. FIFOs and devices can report a
+// small size and then never end, so they are refused, as are directories.
 func ReadFile(path string) ([]Document, error) {
-	info, err := os.Stat(path)
+	// Stat before opening: opening a FIFO blocks until a writer appears.
+	before, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() > MaxFileBytes {
+	if !before.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: not a regular file", path)
+	}
+	if before.Size() > MaxFileBytes {
 		return nil, fmt.Errorf("%s: file is larger than %d bytes", path, MaxFileBytes)
 	}
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
+	}
+	defer f.Close()
+	after, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(before, after) {
+		return nil, fmt.Errorf("%s: file changed while opening", path)
+	}
+	// The read is capped too, so a file that grows after Stat cannot pass.
+	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxFileBytes {
+		return nil, fmt.Errorf("%s: file is larger than %d bytes", path, MaxFileBytes)
 	}
 	return Parse(path, data), nil
 }
@@ -143,7 +185,10 @@ func ReadPaths(paths []string) ([]Document, error) {
 			files = append(files, p)
 			continue
 		}
-		err = filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
+		// WalkDir lstats its root, so a symlinked directory would be walked
+		// as a lone symlink and yield nothing. A trailing separator makes the
+		// root resolve through the symlink; the paths found stay under p.
+		err = filepath.WalkDir(p+string(filepath.Separator), func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
