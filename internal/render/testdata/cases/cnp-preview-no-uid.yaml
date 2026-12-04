@@ -1,0 +1,15 @@
+# CLI preview: the policy does not exist yet, so there is no owner uid. No
+# ownerReferences, and the candidate log value is "nmt:c:" alone, so the
+# preview candidate name differs from the one the operator will use.
+ciliumMinor: 0
+policy:
+  apiVersion: policy.nomothetes.io/v1alpha1
+  kind: ManagedPolicy
+  metadata: {name: api, namespace: shop}
+  spec:
+    candidate:
+      apiVersion: cilium.io/v2
+      kind: CiliumNetworkPolicy
+      spec:
+        endpointSelector: {matchLabels: {app: api}}
+        ingress: [{fromEndpoints: [{matchLabels: {app: web}}]}]

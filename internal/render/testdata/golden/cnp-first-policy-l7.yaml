@@ -1,0 +1,68 @@
+changes:
+- detail: http
+  kind: L7Removed
+  path: spec.ingress[0].toPorts[0].rules
+- detail: kafka
+  kind: L7Removed
+  path: spec.ingress[0].toPorts[1].rules
+- kind: DNSWidened
+  path: spec.egress[0].toPorts[0].rules.dns
+- kind: ProxyFieldRemoved
+  path: spec.egress[1].toPorts[0].serverNames
+children:
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: shop.api
+      name: api-nmt-c2fe7ab
+      namespace: shop
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ManagedPolicy
+        name: api
+        uid: 6f1c2a7e-0000-4000-8000-000000000001
+    spec:
+      egress:
+      - toEndpoints:
+        - matchLabels:
+            k8s-app: kube-dns
+            k8s:io.kubernetes.pod.namespace: kube-system
+        toPorts:
+        - ports:
+          - port: "53"
+            protocol: ANY
+          rules:
+            dns:
+            - matchPattern: '*'
+      - toFQDNs:
+        - matchName: api.example.com
+        toPorts:
+        - ports:
+          - port: "443"
+            protocol: TCP
+      enableDefaultDeny:
+        egress: false
+        ingress: false
+      endpointSelector:
+        matchLabels:
+          app: api
+      ingress:
+      - fromEndpoints:
+        - matchLabels:
+            app: web
+        toPorts:
+        - ports:
+          - port: "8080"
+            protocol: TCP
+        - ports:
+          - port: "9092"
+            protocol: TCP
+      log:
+        value: nmt:c:6f1c2a7e
+  renderedHash: sha256:2fe7ab007eeacfbca9f111c43d50b51c28a8a76fe6987e73b5f4d9f98edd122e
+  role: Candidate

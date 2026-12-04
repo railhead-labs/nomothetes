@@ -1,0 +1,83 @@
+children:
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm
+      name: mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm
+      namespace: nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ManagedPolicy
+        name: mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm
+        uid: 6f1c2a7e-0000-4000-8000-000000000001
+    spec:
+      endpointSelector: {}
+      ingress:
+      - fromEntities:
+        - cluster
+  renderedHash: sha256:b7dccfebf9fc786c0366931cbbd5d3003d07df98a0c317b2a9b43967b8bc4dba
+  role: Primary
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm
+      name: mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-nmt-c2de1e8
+      namespace: nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ManagedPolicy
+        name: mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm
+        uid: 6f1c2a7e-0000-4000-8000-000000000001
+    spec:
+      enableDefaultDeny:
+        egress: false
+        ingress: false
+      endpointSelector: {}
+      ingress:
+      - fromEntities:
+        - cluster
+        - host
+      log:
+        value: nmt:c:6f1c2a7e
+  renderedHash: sha256:2de1e8a75f2180f9e546e462f2048874287d54d00aa06bdbfe14187e382da1c2
+  role: Candidate
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm
+      name: mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm-nmt-probe
+      namespace: nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ManagedPolicy
+        name: mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm
+        uid: 6f1c2a7e-0000-4000-8000-000000000001
+    spec:
+      endpointSelector:
+        matchExpressions:
+        - key: policy.nomothetes.io/probe
+          operator: In
+          values:
+          - x
+        - key: policy.nomothetes.io/probe
+          operator: DoesNotExist
+      ingress:
+      - fromEntities:
+        - cluster
+  renderedHash: sha256:15235f220685133593e04d4e2f7a5d1b5243f94ab7daa8fe447a242001541a0e
+  role: Probe

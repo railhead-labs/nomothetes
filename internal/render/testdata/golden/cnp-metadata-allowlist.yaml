@@ -1,0 +1,58 @@
+children:
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app: api
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: shop.api
+        team.example.com/owner: payments
+      name: api
+      namespace: shop
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ManagedPolicy
+        name: api
+        uid: 6f1c2a7e-0000-4000-8000-000000000001
+    spec:
+      endpointSelector: {}
+      ingress:
+      - fromEntities:
+        - cluster
+  renderedHash: sha256:ddbd16e88a2b385eb10986334d0f20f69a51a5beaceaae3b5f72b36d60382758
+  role: Primary
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app: api
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: shop.api
+        team.example.com/owner: payments
+      name: api-nmt-probe
+      namespace: shop
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ManagedPolicy
+        name: api
+        uid: 6f1c2a7e-0000-4000-8000-000000000001
+    spec:
+      endpointSelector:
+        matchExpressions:
+        - key: policy.nomothetes.io/probe
+          operator: In
+          values:
+          - x
+        - key: policy.nomothetes.io/probe
+          operator: DoesNotExist
+      ingress:
+      - fromEntities:
+        - cluster
+  renderedHash: sha256:457e058a73343931ee776ec22658acb34590c9119cd16dcc83f2790d91b9329e
+  role: Probe

@@ -1,0 +1,26 @@
+# Kind CNP, roles Primary and Candidate: an update. Golden: primary, candidate and probe.
+# cnp-update-candidate-b has the same resource and a different candidate.
+ciliumMinor: 20
+policy:
+  apiVersion: policy.nomothetes.io/v1alpha1
+  kind: ManagedPolicy
+  metadata: {name: api, namespace: shop, uid: 6f1c2a7e-0000-4000-8000-000000000001}
+  spec:
+    resource:
+      apiVersion: cilium.io/v2
+      kind: CiliumNetworkPolicy
+      metadata: {name: api}
+      spec:
+        endpointSelector: {matchLabels: {app: api}}
+        ingress:
+        - fromEndpoints: [{matchLabels: {app: web}}]
+          toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+    candidate:
+      apiVersion: cilium.io/v2
+      kind: CiliumNetworkPolicy
+      metadata: {name: api}
+      spec:
+        endpointSelector: {matchLabels: {app: api}}
+        ingress:
+        - fromEndpoints: [{matchLabels: {app: web}}]
+          toPorts: [{ports: [{port: "8080", protocol: TCP}, {port: "8443", protocol: TCP}]}]

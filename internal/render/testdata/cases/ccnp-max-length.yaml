@@ -1,0 +1,23 @@
+# Maximum-length names for a ClusterManagedPolicy: the name is 63 characters
+# (the CRD limit), so the candidate is 75 and the probe 73. Custom resource
+# names may be up to 253 characters (DNS subdomain; verified).
+ciliumMinor: 20
+policy:
+  apiVersion: policy.nomothetes.io/v1alpha1
+  kind: ClusterManagedPolicy
+  metadata:
+    name: ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    uid: 9a02c3d4-0000-4000-8000-000000000002
+  spec:
+    resource:
+      apiVersion: cilium.io/v2
+      kind: CiliumClusterwideNetworkPolicy
+      spec:
+        endpointSelector: {}
+        ingress: [{fromEntities: [cluster]}]
+    candidate:
+      apiVersion: cilium.io/v2
+      kind: CiliumClusterwideNetworkPolicy
+      spec:
+        endpointSelector: {}
+        ingress: [{fromEntities: [cluster, host]}]

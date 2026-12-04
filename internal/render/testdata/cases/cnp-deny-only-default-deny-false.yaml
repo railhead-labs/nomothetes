@@ -1,0 +1,17 @@
+# Explicit enableDefaultDeny false with a deny-only policy. DESIGN DEVIATION
+# (M0.02): the candidate still gets "ingress: [{}]"; without it the object has
+# no rule list and the CRD rejects it.
+ciliumMinor: 20
+policy:
+  apiVersion: policy.nomothetes.io/v1alpha1
+  kind: ManagedPolicy
+  metadata: {name: api, namespace: shop, uid: 6f1c2a7e-0000-4000-8000-000000000001}
+  spec:
+    candidate:
+      apiVersion: cilium.io/v2
+      kind: CiliumNetworkPolicy
+      spec:
+        endpointSelector: {matchLabels: {app: api}}
+        enableDefaultDeny: {ingress: false, egress: false}
+        ingressDeny:
+        - fromEntities: [world]

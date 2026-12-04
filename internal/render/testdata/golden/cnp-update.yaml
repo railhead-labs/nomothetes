@@ -1,0 +1,105 @@
+children:
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: shop.api
+      name: api
+      namespace: shop
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ManagedPolicy
+        name: api
+        uid: 6f1c2a7e-0000-4000-8000-000000000001
+    spec:
+      endpointSelector:
+        matchLabels:
+          app: api
+      ingress:
+      - fromEndpoints:
+        - matchLabels:
+            app: web
+        toPorts:
+        - ports:
+          - port: "8080"
+            protocol: TCP
+  renderedHash: sha256:81343670fc4ae128d124e3e6597b3062dc61be864c665d6b9a4a0c2d89e2d4f7
+  role: Primary
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: shop.api
+      name: api-nmt-cb68a18
+      namespace: shop
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ManagedPolicy
+        name: api
+        uid: 6f1c2a7e-0000-4000-8000-000000000001
+    spec:
+      enableDefaultDeny:
+        egress: false
+        ingress: false
+      endpointSelector:
+        matchLabels:
+          app: api
+      ingress:
+      - fromEndpoints:
+        - matchLabels:
+            app: web
+        toPorts:
+        - ports:
+          - port: "8080"
+            protocol: TCP
+          - port: "8443"
+            protocol: TCP
+      log:
+        value: nmt:c:6f1c2a7e
+  renderedHash: sha256:b68a18eec8ae4acbb441e28f126c4517d00daa40a7be4ff50a69d5f393c8a0d8
+  role: Candidate
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: shop.api
+      name: api-nmt-probe
+      namespace: shop
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ManagedPolicy
+        name: api
+        uid: 6f1c2a7e-0000-4000-8000-000000000001
+    spec:
+      endpointSelector:
+        matchExpressions:
+        - key: policy.nomothetes.io/probe
+          operator: In
+          values:
+          - x
+        - key: policy.nomothetes.io/probe
+          operator: DoesNotExist
+        matchLabels:
+          app: api
+      ingress:
+      - fromEndpoints:
+        - matchLabels:
+            app: web
+        toPorts:
+        - ports:
+          - port: "8080"
+            protocol: TCP
+  renderedHash: sha256:4345d9d94e7293cd94136bae69e5064fc33c845fcf7359454f026bd03b35e082
+  role: Probe

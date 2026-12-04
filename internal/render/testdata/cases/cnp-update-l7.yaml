@@ -1,0 +1,34 @@
+# L7 with resource (an update), Cilium 1.19: HTTP, Kafka and DNS stay verbatim.
+ciliumMinor: 19
+policy:
+  apiVersion: policy.nomothetes.io/v1alpha1
+  kind: ManagedPolicy
+  metadata: {name: api, namespace: shop, uid: 6f1c2a7e-0000-4000-8000-000000000001}
+  spec:
+    resource:
+      apiVersion: cilium.io/v2
+      kind: CiliumNetworkPolicy
+      spec:
+        endpointSelector: {matchLabels: {app: api}}
+        ingress:
+        - fromEndpoints: [{matchLabels: {app: web}}]
+          toPorts:
+          - ports: [{port: "8080", protocol: TCP}]
+            rules: {http: [{method: GET}]}
+    candidate:
+      apiVersion: cilium.io/v2
+      kind: CiliumNetworkPolicy
+      spec:
+        endpointSelector: {matchLabels: {app: api}}
+        ingress:
+        - fromEndpoints: [{matchLabels: {app: web}}]
+          toPorts:
+          - ports: [{port: "8080", protocol: TCP}]
+            rules: {http: [{method: GET}, {method: POST, path: /v1/orders}]}
+          - ports: [{port: "9092", protocol: TCP}]
+            rules: {kafka: [{role: consume, topic: orders}]}
+        egress:
+        - toEndpoints: [{matchLabels: {k8s:io.kubernetes.pod.namespace: kube-system, k8s-app: kube-dns}}]
+          toPorts:
+          - ports: [{port: "53", protocol: ANY}]
+            rules: {dns: [{matchPattern: "*.example.com"}]}

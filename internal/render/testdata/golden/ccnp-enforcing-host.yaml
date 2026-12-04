@@ -1,0 +1,56 @@
+children:
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumClusterwideNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: hosts
+      name: hosts
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ClusterManagedPolicy
+        name: hosts
+        uid: 9a02c3d4-0000-4000-8000-000000000002
+    spec:
+      ingress:
+      - fromEntities:
+        - cluster
+      nodeSelector:
+        matchLabels:
+          node-role.kubernetes.io/worker: ""
+  renderedHash: sha256:1e3260b524eaae4260041965057b702b31ccd5005e00821b3b395aa72eaf65ca
+  role: Primary
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumClusterwideNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: hosts
+      name: hosts-nmt-probe
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ClusterManagedPolicy
+        name: hosts
+        uid: 9a02c3d4-0000-4000-8000-000000000002
+    spec:
+      ingress:
+      - fromEntities:
+        - cluster
+      nodeSelector:
+        matchExpressions:
+        - key: policy.nomothetes.io/probe
+          operator: In
+          values:
+          - x
+        - key: policy.nomothetes.io/probe
+          operator: DoesNotExist
+        matchLabels:
+          node-role.kubernetes.io/worker: ""
+  renderedHash: sha256:b322a98a2d044018bd2e9cc94e5f86bd5c6cedf77436b718facef8cc71b28a37
+  role: Probe

@@ -1,0 +1,44 @@
+children:
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: shop.api
+      name: api-nmt-cc0fd7c
+      namespace: shop
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ManagedPolicy
+        name: api
+        uid: 6f1c2a7e-0000-4000-8000-000000000001
+    spec:
+      egress:
+      - toEndpoints:
+        - matchLabels:
+            app: db
+        toPorts:
+        - ports:
+          - port: "5432"
+            protocol: TCP
+      enableDefaultDeny:
+        egress: false
+        ingress: false
+      endpointSelector:
+        matchLabels:
+          app: api
+      ingress:
+      - fromEndpoints:
+        - matchLabels:
+            app: web
+        toPorts:
+        - ports:
+          - port: "8080"
+            protocol: TCP
+      log:
+        value: nmt:c:6f1c2a7e
+  renderedHash: sha256:c0fd7c69f0bf66a9f1d96df266205397b912cdd037926cd0acc62ed30296fa04
+  role: Candidate

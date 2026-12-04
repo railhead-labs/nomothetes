@@ -1,0 +1,17 @@
+# Deny-only direction: ingress holds only ingressDeny. The candidate drops the
+# deny rules and gets "ingress: [{}]" so the ingress flip is still measured.
+ciliumMinor: 20
+policy:
+  apiVersion: policy.nomothetes.io/v1alpha1
+  kind: ManagedPolicy
+  metadata: {name: api, namespace: shop, uid: 6f1c2a7e-0000-4000-8000-000000000001}
+  spec:
+    candidate:
+      apiVersion: cilium.io/v2
+      kind: CiliumNetworkPolicy
+      spec:
+        endpointSelector: {matchLabels: {app: api}}
+        ingressDeny:
+        - fromEntities: [world]
+        egress:
+        - toEntities: [cluster]

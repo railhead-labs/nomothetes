@@ -1,0 +1,38 @@
+changes:
+- kind: DenyRemoved
+  path: spec.ingressDeny
+- kind: EmptyRuleAdded
+  path: spec.ingress
+children:
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: shop.api
+      name: api-nmt-ce9b16c
+      namespace: shop
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ManagedPolicy
+        name: api
+        uid: 6f1c2a7e-0000-4000-8000-000000000001
+    spec:
+      egress:
+      - toEntities:
+        - cluster
+      enableDefaultDeny:
+        egress: false
+        ingress: false
+      endpointSelector:
+        matchLabels:
+          app: api
+      ingress:
+      - {}
+      log:
+        value: nmt:c:6f1c2a7e
+  renderedHash: sha256:e9b16c0e74e6d971ea03578d53acb484c5c9efd5a8f02116532253aebd483fd5
+  role: Candidate

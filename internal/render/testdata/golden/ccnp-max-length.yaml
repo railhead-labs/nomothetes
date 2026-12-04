@@ -1,0 +1,80 @@
+children:
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumClusterwideNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      name: ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ClusterManagedPolicy
+        name: ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+        uid: 9a02c3d4-0000-4000-8000-000000000002
+    spec:
+      endpointSelector: {}
+      ingress:
+      - fromEntities:
+        - cluster
+  renderedHash: sha256:0d5517fa93574d83daebfb1ec143213be3c1d9b887215cfe4db79245480a4312
+  role: Primary
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumClusterwideNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      name: ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc-nmt-cc89df8
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ClusterManagedPolicy
+        name: ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+        uid: 9a02c3d4-0000-4000-8000-000000000002
+    spec:
+      enableDefaultDeny:
+        egress: false
+        ingress: false
+      endpointSelector: {}
+      ingress:
+      - fromEntities:
+        - cluster
+        - host
+      log:
+        value: nmt:c:9a02c3d4
+  renderedHash: sha256:c89df8fd2ae2dfcf8bf28b47a81f9e9177bdf812de57b7ebb0ec17e2e41129e5
+  role: Candidate
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumClusterwideNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      name: ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc-nmt-probe
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ClusterManagedPolicy
+        name: ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+        uid: 9a02c3d4-0000-4000-8000-000000000002
+    spec:
+      endpointSelector:
+        matchExpressions:
+        - key: policy.nomothetes.io/probe
+          operator: In
+          values:
+          - x
+        - key: policy.nomothetes.io/probe
+          operator: DoesNotExist
+      ingress:
+      - fromEntities:
+        - cluster
+  renderedHash: sha256:1eabcbffffea1344e33d2292873606ca051aa187419806323d5940871a1a89c9
+  role: Probe
