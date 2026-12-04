@@ -33,17 +33,3 @@ func Render(owner Owner, spec *v1alpha1.ManagedPolicySpec, opts Options) (*Resul
 func Probe(primary *Child) (*Child, error) {
 	return nil, ErrNotImplemented
 }
-
-// DiffPaths returns the sorted dotted paths under want that are absent from or
-// unequal in live (subset semantics). It is the port of diffPaths from the old
-// operator (design §13): server-owned metadata and status are ignored, maps
-// recurse, slices compare whole with EqualValues.
-func DiffPaths(want, live map[string]any) []string {
-	return nil
-}
-
-// EqualValues compares decoded JSON or YAML values structurally, treating
-// int, int32, int64, float32 and float64 holding the same number as equal.
-func EqualValues(want, live any) bool {
-	return false
-}
