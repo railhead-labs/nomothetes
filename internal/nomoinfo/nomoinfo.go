@@ -5,6 +5,7 @@ package nomoinfo
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	sigsjson "sigs.k8s.io/json"
 )
 
 const (
@@ -116,13 +118,28 @@ func (i *Info) ToConfigMap(namespace string) (*corev1.ConfigMap, error) {
 // that older readers would misread gets a new Schema value, not a new field.
 // Callers report another schema as CLI/operator skew outside N and N-1: an
 // environment error (exit 4, design §10) that no consent clears, not EVAL-004.
+//
+// Keys match case-sensitively and a duplicate key is an error, so a hidden
+// copy such as "EnableNonDefaultDenyPolicies" next to the real key cannot
+// change what a reader sees (encoding/json would fold case and let the last
+// duplicate win). A case variant is just an unknown field and is ignored.
 func FromConfigMap(cm *corev1.ConfigMap) (*Info, error) {
 	raw, ok := cm.Data[DataKey]
 	if !ok {
 		return nil, fmt.Errorf("%s: key %s missing", Name, DataKey)
 	}
 	var i Info
-	if err := json.Unmarshal([]byte(raw), &i); err != nil {
+	strict, err := sigsjson.UnmarshalStrict([]byte(raw), &i, sigsjson.DisallowDuplicateFields)
+	if err == nil && len(strict) > 0 {
+		// One line, not errors.Join: findings sanitize newlines away, which
+		// would run the messages together.
+		msgs := make([]string, len(strict))
+		for n, e := range strict {
+			msgs[n] = e.Error()
+		}
+		err = errors.New(strings.Join(msgs, "; "))
+	}
+	if err != nil {
 		return nil, fmt.Errorf("%s: %w", Name, err)
 	}
 	if i.Schema != Schema {
@@ -131,8 +148,14 @@ func FromConfigMap(cm *corev1.ConfigMap) (*Info, error) {
 	return &i, nil
 }
 
-// Stale reports whether i is older than MaxAge at now.
-func (i *Info) Stale(now time.Time) bool { return now.Sub(i.UpdatedAt) > MaxAge }
+// Stale reports whether i cannot be trusted as current at now: UpdatedAt is
+// more than MaxAge before now, or more than MaxAge after it. A reader cannot
+// trust a timestamp from the future; accepting one would stretch the
+// freshness window by the operator's clock lead (design §16.3 item 8).
+func (i *Info) Stale(now time.Time) bool {
+	age := now.Sub(i.UpdatedAt)
+	return age > MaxAge || age < -MaxAge
+}
 
 // ParseBool parses a cilium-config boolean. known is false for "" and
 // anything strconv.ParseBool rejects.

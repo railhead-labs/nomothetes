@@ -130,3 +130,89 @@ func TestCiliumMinor(t *testing.T) {
 		}
 	}
 }
+
+// encoding/json matches keys without regard to case and lets the last of two
+// duplicate keys win, so a hidden key could turn ShadowSafe on or change the
+// schema a reader checks. FromConfigMap matches keys exactly and rejects
+// duplicates; a case variant is an unknown field and is ignored
+// (design §16.3 item 8: an unreadable value is unsafe).
+func TestFromConfigMapRejectsAmbiguousKeys(t *testing.T) {
+	decode := func(raw string) (*Info, error) {
+		return FromConfigMap(&corev1.ConfigMap{Data: map[string]string{DataKey: raw}})
+	}
+	for name, raw := range map[string]string{
+		"upper-case schema alone":       `{"SCHEMA":"nomothetes.io/info/v1"}`,
+		"case variant overrides schema": `{"schema":"nomothetes.io/info/v2","Schema":"nomothetes.io/info/v1"}`,
+		"duplicate schema":              `{"schema":"nomothetes.io/info/v1","schema":"nomothetes.io/info/v1"}`,
+		"duplicate nested key": `{"schema":"nomothetes.io/info/v1","cilium":{"config":` +
+			`{"enableNonDefaultDenyPolicies":"false","enableNonDefaultDenyPolicies":"true"}}}`,
+		"duplicate guard state": `{"schema":"nomothetes.io/info/v1","guard":{"state":"GuardMissing","state":"Guarded"}}`,
+	} {
+		if _, err := decode(raw); err == nil {
+			t.Errorf("%s: FromConfigMap should fail", name)
+		}
+	}
+
+	// "Schema" next to "schema" is not merged: the exact key wins in either order.
+	for _, raw := range []string{
+		`{"schema":"nomothetes.io/info/v1","Schema":"other"}`,
+		`{"Schema":"other","schema":"nomothetes.io/info/v1"}`,
+	} {
+		if i, err := decode(raw); err != nil || i.Schema != Schema {
+			t.Errorf("%s: FromConfigMap = %+v, %v", raw, i, err)
+		}
+	}
+
+	// A case-variant key never makes the cluster shadow-safe.
+	for name, raw := range map[string]string{
+		"false then True variant": `{"schema":"nomothetes.io/info/v1","cilium":{"config":` +
+			`{"enableNonDefaultDenyPolicies":"false","EnableNonDefaultDenyPolicies":"true"}}}`,
+		"True variant then false": `{"schema":"nomothetes.io/info/v1","cilium":{"config":` +
+			`{"EnableNonDefaultDenyPolicies":"true","enableNonDefaultDenyPolicies":"false"}}}`,
+		"True variant alone": `{"schema":"nomothetes.io/info/v1","cilium":{"config":` +
+			`{"EnableNonDefaultDenyPolicies":"true"}}}`,
+		"case-variant section": `{"schema":"nomothetes.io/info/v1","Cilium":{"config":` +
+			`{"enableNonDefaultDenyPolicies":"true"}}}`,
+	} {
+		if i, err := decode(raw); err == nil && i.Cilium.Config.ShadowSafe() {
+			t.Errorf("%s: a case-variant key must not make the cluster shadow-safe", name)
+		}
+	}
+
+	// Strict errors come back as one line behind the ConfigMap name.
+	_, err := decode(`{"schema":"nomothetes.io/info/v1","schema":"nomothetes.io/info/v1","operatorVersion":"a","operatorVersion":"b"}`)
+	if err == nil || err.Error() != `nomothetes-info: duplicate field "schema"; duplicate field "operatorVersion"` {
+		t.Errorf("duplicate fields: err = %v", err)
+	}
+
+	// Unknown fields are still ignored (version skew), and trailing data is
+	// still an error.
+	if i, err := decode(`{"schema":"nomothetes.io/info/v1","futureField":{"x":1}}`); err != nil || i.Schema != Schema {
+		t.Errorf("an unknown field must still be accepted: %+v, %v", i, err)
+	}
+	for _, raw := range []string{`{"schema":"nomothetes.io/info/v1"} {}`, `{"schema":"nomothetes.io/info/v1"}x`} {
+		if _, err := decode(raw); err == nil {
+			t.Errorf("%s: trailing data must be rejected", raw)
+		}
+	}
+}
+
+// A reader cannot trust a timestamp from the future: an UpdatedAt more than
+// MaxAge ahead of the reader's clock is stale, so the freshness window does
+// not grow with the operator's clock lead.
+func TestStaleFutureUpdatedAt(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	i := sample()
+	i.UpdatedAt = now.Add(MaxAge + time.Second)
+	if !i.Stale(now) {
+		t.Fatal("an UpdatedAt more than MaxAge in the future must be stale")
+	}
+	i.UpdatedAt = now.Add(time.Second)
+	if i.Stale(now) {
+		t.Fatal("an UpdatedAt slightly in the future must not be stale")
+	}
+	i.UpdatedAt = time.Time{}
+	if !i.Stale(now) {
+		t.Fatal("a zero UpdatedAt must be stale")
+	}
+}

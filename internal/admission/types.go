@@ -55,7 +55,11 @@ type GuardResult struct {
 }
 
 // Blocked reports whether the operator must not write (Ready=False GuardMissing).
-func (r GuardResult) Blocked() bool { return r.State == nomoinfo.GuardMissing }
+// It fails closed: only GuardGuarded and GuardUnguarded allow writes, so the
+// zero value and any unknown state block (design §16.3 item 8).
+func (r GuardResult) Blocked() bool {
+	return r.State != nomoinfo.GuardGuarded && r.State != nomoinfo.GuardUnguarded
+}
 
 // Guard checks the live VAPs and bindings. The reconciler calls it before
 // every write.

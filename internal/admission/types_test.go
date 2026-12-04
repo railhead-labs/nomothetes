@@ -42,3 +42,16 @@ func TestPolicyNames(t *testing.T) {
 		t.Fatalf("PolicyNames = %v", PolicyNames)
 	}
 }
+
+// Blocked is the gate the reconciler checks before every write, so it fails
+// closed: only Guarded and Unguarded allow writes (design §16.3 item 8).
+func TestGuardResultBlockedFailsClosed(t *testing.T) {
+	for _, s := range []nomoinfo.GuardState{"", "Bogus", "guarded", "unguarded", " Guarded"} {
+		if !(GuardResult{State: s}).Blocked() {
+			t.Errorf("state %q must block", s)
+		}
+	}
+	if !(GuardResult{}).Blocked() {
+		t.Error("the zero GuardResult must block")
+	}
+}

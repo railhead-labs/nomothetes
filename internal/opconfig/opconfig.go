@@ -4,13 +4,19 @@
 package opconfig
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
+	goyaml "go.yaml.in/yaml/v2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	sigsjson "sigs.k8s.io/json"
 	"sigs.k8s.io/yaml"
 
 	"github.com/nomothetes/nomothetes/api/v1alpha1"
@@ -140,8 +146,37 @@ func Load(path string) (*Config, error) {
 // Parse overlays data on Default (fields absent from data keep their default),
 // rejects unknown fields and validates the result.
 func Parse(data []byte) (*Config, error) {
+	// YAMLToJSONStrict converts only the first document and drops the rest,
+	// so a "---" line would hide every later document from the operator
+	// while a reviewer still reads it.
+	dec := goyaml.NewDecoder(bytes.NewReader(data))
+	var first, extra any
+	if err := dec.Decode(&first); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("the configuration file must hold exactly one YAML document")
+	}
+	// yaml.UnmarshalStrict decodes through encoding/json, which matches keys
+	// without regard to case, so a hidden `required` or `ciliumclusterwide`
+	// could override the key a reviewer reads. sigs.k8s.io/json matches
+	// case-sensitively and reports duplicate and unknown fields.
+	j, err := yaml.YAMLToJSONStrict(data)
+	if err != nil {
+		return nil, err
+	}
 	c := Default()
-	if err := yaml.UnmarshalStrict(data, c); err != nil {
+	strict, err := sigsjson.UnmarshalStrict(j, c, sigsjson.DisallowDuplicateFields, sigsjson.DisallowUnknownFields)
+	if err == nil && len(strict) > 0 {
+		// One line, not errors.Join: findings sanitize newlines away, which
+		// would run the messages together.
+		msgs := make([]string, len(strict))
+		for i, e := range strict {
+			msgs[i] = e.Error()
+		}
+		err = errors.New(strings.Join(msgs, "; "))
+	}
+	if err != nil {
 		return nil, err
 	}
 	if err := c.Validate(); err != nil {
@@ -152,12 +187,15 @@ func Parse(data []byte) (*Config, error) {
 
 var labelRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
+// isLabel reports whether s is a DNS-1123 label: labelRE and at most 63 characters.
+func isLabel(s string) bool { return len(s) <= 63 && labelRE.MatchString(s) }
+
 // Validate checks the configuration. Families not served in this release are errors.
 func (c *Config) Validate() error {
 	switch {
-	case !labelRE.MatchString(c.Namespace):
+	case !isLabel(c.Namespace):
 		return fmt.Errorf("namespace %q must be a DNS-1123 label", c.Namespace)
-	case !labelRE.MatchString(c.Cilium.Namespace):
+	case !isLabel(c.Cilium.Namespace):
 		return fmt.Errorf("cilium.namespace %q must be a DNS-1123 label", c.Cilium.Namespace)
 	case c.AdmissionPolicy.Required && !c.AdmissionPolicy.Enabled:
 		return fmt.Errorf("admissionPolicy.required needs admissionPolicy.enabled")
@@ -167,7 +205,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("reconcile.driftFightCorrections must be at least 1")
 	}
 	for _, ns := range c.ProtectedNamespaces {
-		if !labelRE.MatchString(ns) {
+		if !isLabel(ns) {
 			return fmt.Errorf("protectedNamespaces: %q must be a DNS-1123 label", ns)
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,5 +113,75 @@ func TestLoad(t *testing.T) {
 	c, err := Load(p)
 	if err != nil || !c.Kinds.CiliumClusterwide {
 		t.Fatalf("Load = %+v, %v", c, err)
+	}
+}
+
+// encoding/json matches keys without regard to case, and the sorted key
+// order lets a lower-case copy override the camelCase key a reviewer reads.
+// Parse matches keys exactly, so a case variant is an unknown field.
+func TestParseRejectsCaseFoldedKeys(t *testing.T) {
+	cases := map[string]string{
+		"lone case variant":     "Namespace: other\n",
+		"hidden lowercase copy": "kinds: {ciliumClusterwide: true, ciliumclusterwide: false}\n",
+		"case-variant section":  "AdmissionPolicy: {gitopsAppliers: [flux]}\n",
+		"hidden required":       "admissionPolicy: {required: true, Required: false}\n",
+		"hidden nested timing":  "reconcile: {driftFightCorrections: 5, driftfightcorrections: 1}\n",
+		"json case variant":     "{\"cilium\": {\"Namespace\": \"cilium\"}}\n",
+	}
+	for name, doc := range cases {
+		if _, err := Parse([]byte(doc)); err == nil {
+			t.Errorf("%s: Parse should fail", name)
+		}
+	}
+}
+
+// sigs.k8s.io/yaml converts only the first document, so a "---" line would
+// hide every later document from the operator while a reviewer still reads it.
+func TestParseRejectsMoreThanOneDocument(t *testing.T) {
+	for name, doc := range map[string]string{
+		"second document":    "kinds: {ciliumNamespaced: true}\n---\nadmissionPolicy: {enabled: false, required: false}\n",
+		"empty first":        "---\n# note\n---\nkinds: {ciliumClusterwide: true}\n",
+		"trailing separator": "kinds: {ciliumClusterwide: true}\n---\n",
+		"document after end": "namespace: nomothetes-system\n...\nkinds: {ciliumClusterwide: true}\n",
+		"two JSON objects":   "{\"namespace\": \"a\"}\n{\"namespace\": \"b\"}\n",
+	} {
+		_, err := Parse([]byte(doc))
+		if err == nil || !strings.Contains(err.Error(), "exactly one YAML document") {
+			t.Errorf("%s: Parse must reject more than one document, got %v", name, err)
+		}
+	}
+	for name, doc := range map[string]string{
+		"leading separator": "---\nkinds: {ciliumClusterwide: true}\n",
+		"end marker":        "kinds: {ciliumClusterwide: true}\n...\n",
+	} {
+		c, err := Parse([]byte(doc))
+		if err != nil || !c.Kinds.CiliumClusterwide || !c.Kinds.CiliumNamespaced {
+			t.Errorf("%s: Parse must accept a single document: %+v, %v", name, c, err)
+		}
+	}
+	for name, doc := range map[string]string{"comment only": "# defaults\n", "empty": ""} {
+		c, err := Parse([]byte(doc))
+		if err != nil || c.Namespace != "nomothetes-system" || !c.AdmissionPolicy.Required {
+			t.Errorf("%s: Parse must return the defaults: %+v, %v", name, c, err)
+		}
+	}
+}
+
+// A DNS-1123 label is at most 63 characters.
+func TestParseLabelLength(t *testing.T) {
+	long, fits := strings.Repeat("a", 64), strings.Repeat("a", 63)
+	docs := map[string]func(string) string{
+		"namespace":           func(v string) string { return "namespace: " + v + "\n" },
+		"cilium.namespace":    func(v string) string { return "cilium: {namespace: " + v + "}\n" },
+		"protectedNamespaces": func(v string) string { return "protectedNamespaces: [" + v + "]\n" },
+	}
+	for name, doc := range docs {
+		_, err := Parse([]byte(doc(long)))
+		if err == nil || !strings.Contains(err.Error(), "must be a DNS-1123 label") {
+			t.Errorf("%s: a 64-character value must be rejected, got %v", name, err)
+		}
+		if _, err := Parse([]byte(doc(fits))); err != nil {
+			t.Errorf("%s: a 63-character value must be accepted: %v", name, err)
+		}
 	}
 }
