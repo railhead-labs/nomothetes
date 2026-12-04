@@ -12,7 +12,9 @@ const (
 	// ChangeDenyRemoved: an ingressDeny or egressDeny list was removed.
 	ChangeDenyRemoved ChangeKind = "DenyRemoved"
 	// ChangeEmptyRuleAdded: a direction that held only deny rules became
-	// "- {}", so the direction stays on and its flip is still measured.
+	// "- {}", so the direction stays on and its flip is still measured. Also
+	// ingress "- {}" for a rule whose only rule lists were empty deny lists,
+	// so the rule keeps the rule list the CRD requires.
 	ChangeEmptyRuleAdded ChangeKind = "EmptyRuleAdded"
 	// ChangeL7Removed: first policy only. toPorts[].rules other than DNS was
 	// removed, leaving an L4 allow. Detail names the type (http, kafka, l7proto).
@@ -43,14 +45,16 @@ func shadowCilium(in *input, owner Owner, firstPolicy bool) ([]Change, error) {
 	}
 	var changes []Change
 	for _, r := range rules {
+		removedDenyList := false
 		for _, d := range [][2]string{{fieldIngress, fieldIngressDeny}, {fieldEgress, fieldEgressDeny}} {
 			allowKey, denyKey := d[0], d[1]
 			deny, err := mapList(r.m, denyKey, join(in.base, r.path+"."+denyKey))
 			if err != nil {
 				return nil, err
 			}
-			if _, present := r.m[denyKey]; present {
+			if v, present := r.m[denyKey]; present {
 				delete(r.m, denyKey)
+				removedDenyList = removedDenyList || v != nil
 				if len(deny) > 0 {
 					changes = append(changes, Change{Kind: ChangeDenyRemoved, Path: r.path + "." + denyKey})
 				}
@@ -77,6 +81,16 @@ func shadowCilium(in *input, owner Owner, firstPolicy bool) ([]Change, error) {
 				}
 			}
 		}
+		if removedDenyList && r.m[fieldIngress] == nil && r.m[fieldEgress] == nil {
+			// The rule's only rule lists were empty deny lists, so neither
+			// direction got "- {}" above. The CRD requires one of ingress,
+			// ingressDeny, egress or egressDeny to be present (anyOf required),
+			// so without a list the API server would reject the candidate
+			// although it accepts the author's object. "- {}" allows nothing,
+			// and with enableDefaultDeny false it makes nothing default-deny.
+			r.m[fieldIngress] = []any{map[string]any{}}
+			changes = append(changes, Change{Kind: ChangeEmptyRuleAdded, Path: r.path + "." + fieldIngress})
+		}
 		r.m[fieldEnableDefaultDeny] = map[string]any{"ingress": false, "egress": false}
 		r.m[fieldLog] = map[string]any{"value": CandidateLogValue(owner.UID)}
 	}
@@ -86,7 +100,9 @@ func shadowCilium(in *input, owner Owner, firstPolicy bool) ([]Change, error) {
 // reduceL7 reduces one allow rule of a first-policy candidate to L4: every
 // L7 rule except DNS is removed, DNS patterns become matchPattern "*" (so
 // toFQDNs keeps working), and proxy-only fields are removed. path is the allow
-// rule's path relative to the object.
+// rule's path relative to the object. An entry whose L7 rules Cilium does not
+// act on (l7Empty: an empty or null list, or an empty l7proto) is L4 only in
+// Cilium, so its rules stay as written and no Change is recorded.
 //
 // DESIGN DEVIATION (M0.02, rationale only): design §3 reduces L7 so the
 // candidate cannot drop traffic. Since Cilium 1.18.0 the agent adds an L7
@@ -109,6 +125,9 @@ func reduceL7(allow map[string]any, path string) ([]Change, error) {
 		if err != nil {
 			return nil, err
 		}
+		if t != L7None && l7Empty(pr, t) {
+			t = L7None // no proxy redirect in Cilium: leave the rules as written
+		}
 		switch t {
 		case L7None:
 		case L7DNS:
@@ -128,6 +147,26 @@ func reduceL7(allow map[string]any, path string) ([]Change, error) {
 		}
 	}
 	return changes, nil
+}
+
+// l7Empty reports whether a toPorts entry of L7 type t (from l7Type, which
+// counts a key even when its value is empty) holds no L7 rule that makes
+// Cilium redirect the port to a proxy. Cilium picks an L7 parser only for a
+// non-empty dns, http or kafka list, or a non-empty l7proto; an l7 list counts
+// only through l7proto (createL4Filter in pkg/policy/l4.go, 1.18.17 to
+// 1.20.5). A value of the wrong type is not empty, so it is reduced as before.
+func l7Empty(portRule map[string]any, t L7Type) bool {
+	rules, _ := portRule[fieldRules].(map[string]any)
+	if t == L7Proto {
+		v := rules["l7proto"]
+		return v == nil || v == ""
+	}
+	v := rules[string(t)]
+	if v == nil {
+		return true
+	}
+	list, isList := v.([]any)
+	return isList && len(list) == 0
 }
 
 // dnsAny reports whether a toPorts entry's DNS rules let every name pass: at

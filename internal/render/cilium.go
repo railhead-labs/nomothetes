@@ -104,7 +104,9 @@ func checkCilium(in *input, opts Options) error {
 			// it here guarantees Probe can make every rule select nothing.
 			return invalid(p, "needs an endpointSelector or a nodeSelector")
 		}
-		if _, ok := r.m[fieldNodeSelector]; ok {
+		// A null nodeSelector is absent, as in optMap: the CRD gives it no
+		// nullable and no default, so the API server prunes the null.
+		if v, ok := r.m[fieldNodeSelector]; ok && v != nil {
 			if in.kind.Kind == kinds.CiliumNetworkPolicy.Kind {
 				return invalid(p+"."+fieldNodeSelector, "a CiliumNetworkPolicy may not use nodeSelector: every Cilium agent rejects it")
 			}
