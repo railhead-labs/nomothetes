@@ -1,0 +1,108 @@
+package controller
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	authorizationv1 "k8s.io/api/authorization/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	discoveryfake "k8s.io/client-go/discovery/fake"
+	clienttesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/nomothetes/nomothetes/api/v1alpha1"
+	"github.com/nomothetes/nomothetes/internal/kinds"
+	"github.com/nomothetes/nomothetes/internal/opconfig"
+)
+
+// fakeKinds returns discovery that serves CNP only, and a client whose
+// access reviews deny the verbs in denied and count the calls.
+func fakeKinds(t *testing.T, denied ...string) (*discoveryfake.FakeDiscovery, client.Client, *int) {
+	t.Helper()
+	disc := &discoveryfake.FakeDiscovery{Fake: &clienttesting.Fake{Resources: []*metav1.APIResourceList{{
+		GroupVersion: "cilium.io/v2",
+		APIResources: []metav1.APIResource{{Name: "ciliumnetworkpolicies", Kind: "CiliumNetworkPolicy", Namespaced: true}},
+	}}}}
+	calls := 0
+	c := fake.NewClientBuilder().WithScheme(factsScheme(t)).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+			r := obj.(*authorizationv1.SelfSubjectAccessReview)
+			calls++
+			r.Status.Allowed = true
+			for _, d := range denied {
+				if r.Spec.ResourceAttributes.Verb == d {
+					r.Status.Allowed = false
+				}
+			}
+			return nil
+		},
+	}).Build()
+	return disc, c, &calls
+}
+
+func TestKindCheckerServedAndAllowed(t *testing.T) {
+	disc, c, _ := fakeKinds(t)
+	reason, msg, err := NewKindChecker(disc, c, opconfig.Default(), 0).Check(context.Background(), kinds.CiliumNetworkPolicy, "shop")
+	if err != nil || reason != "" {
+		t.Fatalf("Check = %q %q %v", reason, msg, err)
+	}
+}
+
+func TestKindCheckerNotServed(t *testing.T) {
+	disc, c, _ := fakeKinds(t)
+	cfg := opconfig.Default()
+	cfg.Kinds.CiliumClusterwide = true
+	reason, msg, err := NewKindChecker(disc, c, cfg, 0).Check(context.Background(), kinds.CiliumClusterwideNetworkPolicy, "")
+	if err != nil || reason != v1alpha1.ReasonKindNotServed || !strings.Contains(msg, "CiliumClusterwideNetworkPolicy") {
+		t.Fatalf("Check = %q %q %v", reason, msg, err)
+	}
+	tp, _ := kinds.ByKind("TracingPolicy")
+	if reason, _, _ := NewKindChecker(disc, c, cfg, 0).Check(context.Background(), tp, ""); reason != v1alpha1.ReasonKindNotServed {
+		t.Fatalf("a kind this release does not serve = %q", reason)
+	}
+}
+
+func TestKindCheckerFamilyDisabled(t *testing.T) {
+	disc, c, calls := fakeKinds(t)
+	reason, msg, _ := NewKindChecker(disc, c, opconfig.Default(), 0).Check(context.Background(), kinds.CiliumClusterwideNetworkPolicy, "")
+	if reason != v1alpha1.ReasonKindNotPermitted || !strings.Contains(msg, "kinds.ciliumClusterwide") {
+		t.Fatalf("Check = %q %q", reason, msg)
+	}
+	if *calls != 0 {
+		t.Fatal("a disabled family needs no access review")
+	}
+}
+
+func TestKindCheckerDeniedVerb(t *testing.T) {
+	disc, c, _ := fakeKinds(t, "delete")
+	reason, msg, _ := NewKindChecker(disc, c, opconfig.Default(), 0).Check(context.Background(), kinds.CiliumNetworkPolicy, "shop")
+	if reason != v1alpha1.ReasonKindNotPermitted || !strings.Contains(msg, "delete") || !strings.Contains(msg, "in namespace shop") {
+		t.Fatalf("Check = %q %q", reason, msg)
+	}
+}
+
+func TestKindCheckerCachesAnswers(t *testing.T) {
+	disc, c, calls := fakeKinds(t)
+	k := NewKindChecker(disc, c, opconfig.Default(), time.Minute)
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	k.now = func() time.Time { return now }
+	for range 3 {
+		if reason, _, err := k.Check(context.Background(), kinds.CiliumNetworkPolicy, "shop"); reason != "" || err != nil {
+			t.Fatalf("Check = %q %v", reason, err)
+		}
+	}
+	if *calls != len(childVerbs) {
+		t.Fatalf("access reviews = %d, want %d (one round, then cached)", *calls, len(childVerbs))
+	}
+	now = now.Add(2 * time.Minute)
+	if _, _, err := k.Check(context.Background(), kinds.CiliumNetworkPolicy, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	if *calls != 2*len(childVerbs) {
+		t.Fatalf("access reviews after the ttl = %d", *calls)
+	}
+}
