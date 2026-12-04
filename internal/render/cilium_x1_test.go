@@ -69,3 +69,51 @@ func TestRenderNullNodeSelector(t *testing.T) {
 		t.Fatalf("candidate CCNP with a null nodeSelector: %v", err)
 	}
 }
+
+// Rule.Sanitize in every agent (1.18.17 to 1.20.5) rejects a rule whose four
+// rule lists are all empty, so checkCilium refuses it at the rule's path in
+// either role. A null list is pruned by the API server, so it counts as empty.
+func TestCheckCiliumRuleWithoutNonEmptyRuleListRefused(t *testing.T) {
+	cases := []struct {
+		content string
+		path    string
+	}{
+		{`{"spec":{"endpointSelector":{}}}`, "spec.candidate.spec"},
+		{`{"spec":{"endpointSelector":{},"ingressDeny":[]}}`, "spec.candidate.spec"},
+		{`{"spec":{"endpointSelector":{},"egressDeny":[]}}`, "spec.candidate.spec"},
+		{`{"spec":{"endpointSelector":{},"ingressDeny":[],"egressDeny":[]}}`, "spec.candidate.spec"},
+		{`{"spec":{"endpointSelector":{},"ingress":[],"egress":[]}}`, "spec.candidate.spec"},
+		{`{"spec":{"endpointSelector":{},"ingress":null,"egressDeny":[]}}`, "spec.candidate.spec"},
+		{`{"spec":{"endpointSelector":{},"ingressDeny":null}}`, "spec.candidate.spec"},
+		{`{"specs":[{"endpointSelector":{},"ingress":[{}]},{"endpointSelector":{},"egressDeny":[],"enableDefaultDeny":{"egress":false}}]}`, "spec.candidate.specs[1]"},
+	}
+	for _, c := range cases {
+		for _, role := range []v1alpha1.ChildRole{v1alpha1.RolePrimary, v1alpha1.RoleCandidate} {
+			for _, in := range []*input{cnpInput(t, role, c.content), ccnpInput(t, role, c.content)} {
+				err := checkCilium(in, Options{CiliumMinor: 20})
+				var ise *InvalidSpecError
+				if !errors.As(err, &ise) || ise.Path != c.path {
+					t.Errorf("%s %s %s: checkCilium = %v, want InvalidSpec at %s", in.kind.Kind, role, c.content, err, c.path)
+				}
+			}
+		}
+	}
+}
+
+// One entry in any of the four lists is enough, including "- {}".
+func TestCheckCiliumOneNonEmptyRuleListAccepted(t *testing.T) {
+	for _, content := range []string{
+		`{"spec":{"endpointSelector":{},"ingress":[{}]}}`,
+		`{"spec":{"endpointSelector":{},"egress":[{}],"ingress":[]}}`,
+		`{"spec":{"endpointSelector":{},"ingressDeny":[{"fromEntities":["world"]}]}}`,
+		`{"spec":{"endpointSelector":{},"egressDeny":[{"toEntities":["world"]}],"ingressDeny":[]}}`,
+	} {
+		for _, role := range []v1alpha1.ChildRole{v1alpha1.RolePrimary, v1alpha1.RoleCandidate} {
+			for _, in := range []*input{cnpInput(t, role, content), ccnpInput(t, role, content)} {
+				if err := checkCilium(in, Options{CiliumMinor: 20}); err != nil {
+					t.Errorf("%s %s %s: %v", in.kind.Kind, role, content, err)
+				}
+			}
+		}
+	}
+}

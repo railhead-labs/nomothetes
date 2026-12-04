@@ -121,11 +121,13 @@ func checkCilium(in *input, opts Options) error {
 		if v, isString := log["value"].(string); ok && isString && strings.HasPrefix(v, LogPrefix) {
 			return invalid(p+".log.value", "may not start with \"nmt:\": the prefix is reserved for Nomothetes candidates")
 		}
+		ruleCount := 0
 		for _, dir := range []string{fieldIngress, fieldEgress, fieldIngressDeny, fieldEgressDeny} {
 			list, err := mapList(r.m, dir, p+"."+dir)
 			if err != nil {
 				return err
 			}
+			ruleCount += len(list)
 			if dir == fieldIngressDeny || dir == fieldEgressDeny {
 				continue // deny rules have no L7; candidates drop them, primaries copy them
 			}
@@ -146,6 +148,14 @@ func checkCilium(in *input, opts Options) error {
 					}
 				}
 			}
+		}
+		if ruleCount == 0 {
+			// The CRD only needs one of the four lists to be present, but
+			// Rule.Sanitize in every agent rejects a rule whose four lists are
+			// all empty, and CiliumNetworkPolicy.Parse then drops the whole
+			// policy. The 1.18 and 1.19 operators do not run Sanitize, so Valid
+			// stays True and only refusing it here surfaces the error.
+			return invalid(p, "needs at least one non-empty ingress, ingressDeny, egress or egressDeny list: every Cilium agent rejects a rule without one")
 		}
 	}
 	return nil

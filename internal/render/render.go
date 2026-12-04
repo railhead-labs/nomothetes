@@ -48,7 +48,8 @@ var families = map[kinds.Family]familyRules{
 // M0.02 adds these refusals (InvalidSpec): a Cilium policy with no rule
 // (neither spec nor a specs entry); a rule without endpointSelector or
 // nodeSelector, or whose selector's matchExpressions is not a list of
-// objects; nodeSelector in any
+// objects; a rule whose ingress, ingressDeny, egress and egressDeny lists are
+// all empty or absent (every Cilium agent rejects it); nodeSelector in any
 // CiliumNetworkPolicy; nodeSelector in a candidate CCNP; a spec.log.value that
 // starts with "nmt:"; more than one L7 type in one toPorts entry; Kafka,
 // l7proto or l7 rules when opts.CiliumMinor is 0 or at least 20; a kind that

@@ -12,9 +12,7 @@ const (
 	// ChangeDenyRemoved: an ingressDeny or egressDeny list was removed.
 	ChangeDenyRemoved ChangeKind = "DenyRemoved"
 	// ChangeEmptyRuleAdded: a direction that held only deny rules became
-	// "- {}", so the direction stays on and its flip is still measured. Also
-	// ingress "- {}" for a rule whose only rule lists were empty deny lists,
-	// so the rule keeps the rule list the CRD requires.
+	// "- {}", so the direction stays on and its flip is still measured.
 	ChangeEmptyRuleAdded ChangeKind = "EmptyRuleAdded"
 	// ChangeL7Removed: first policy only. toPorts[].rules other than DNS was
 	// removed, leaving an L4 allow. Detail names the type (http, kafka, l7proto).
@@ -45,16 +43,14 @@ func shadowCilium(in *input, owner Owner, firstPolicy bool) ([]Change, error) {
 	}
 	var changes []Change
 	for _, r := range rules {
-		removedDenyList := false
 		for _, d := range [][2]string{{fieldIngress, fieldIngressDeny}, {fieldEgress, fieldEgressDeny}} {
 			allowKey, denyKey := d[0], d[1]
 			deny, err := mapList(r.m, denyKey, join(in.base, r.path+"."+denyKey))
 			if err != nil {
 				return nil, err
 			}
-			if v, present := r.m[denyKey]; present {
+			if _, present := r.m[denyKey]; present {
 				delete(r.m, denyKey)
-				removedDenyList = removedDenyList || v != nil
 				if len(deny) > 0 {
 					changes = append(changes, Change{Kind: ChangeDenyRemoved, Path: r.path + "." + denyKey})
 				}
@@ -80,16 +76,6 @@ func shadowCilium(in *input, owner Owner, firstPolicy bool) ([]Change, error) {
 					changes = append(changes, c...)
 				}
 			}
-		}
-		if removedDenyList && r.m[fieldIngress] == nil && r.m[fieldEgress] == nil {
-			// The rule's only rule lists were empty deny lists, so neither
-			// direction got "- {}" above. The CRD requires one of ingress,
-			// ingressDeny, egress or egressDeny to be present (anyOf required),
-			// so without a list the API server would reject the candidate
-			// although it accepts the author's object. "- {}" allows nothing,
-			// and with enableDefaultDeny false it makes nothing default-deny.
-			r.m[fieldIngress] = []any{map[string]any{}}
-			changes = append(changes, Change{Kind: ChangeEmptyRuleAdded, Path: r.path + "." + fieldIngress})
 		}
 		r.m[fieldEnableDefaultDeny] = map[string]any{"ingress": false, "egress": false}
 		r.m[fieldLog] = map[string]any{"value": CandidateLogValue(owner.UID)}
