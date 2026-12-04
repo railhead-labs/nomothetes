@@ -314,3 +314,32 @@ func TestParseRejectsListObjects(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRejectsKeysThatConvertToTheSameJSONKey(t *testing.T) {
+	const want = `document 0: two keys convert to the same JSON key, such as 1 and "1"`
+	for _, in := range []string{
+		"apiVersion: policy.nomothetes.io/v1alpha1\nkind: ManagedPolicy\nmetadata: {name: x, namespace: shop, labels: {1: allow, \"1\": deny}}\nspec: {}\n",
+		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: x}\ndata: {true: a, \"true\": b}\n",
+		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: x}\ndata: {1.0: a, 1: b}\n",
+		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: x}\ndata: {0.1: a, 0.10000000001: b}\n",
+	} {
+		docs := Parse("k.yaml", []byte(in))
+		if len(docs) != 1 || docs[0].Err == nil || docs[0].Object != nil || docs[0].Policy != nil {
+			t.Fatalf("%q: colliding keys must be an error: %+v", in, docs)
+		}
+		if err := docs[0].Err.Error(); err != want {
+			t.Errorf("%q: err = %v, want %v", in, err, want)
+		}
+	}
+	// Anchors, aliases, merge keys and nulls do not collide.
+	docs := Parse("k.yaml", []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  labels: &l {app: api, tier: web}\n  annotations: {<<: *l, extra: x}\ndata: {a: null, b: &s v, c: *s, 1: one}\n"))
+	if len(docs) != 1 || docs[0].Err != nil {
+		t.Fatalf("anchors, aliases, merge keys and nulls must parse: %+v", docs)
+	}
+	if a := docs[0].Object.GetAnnotations(); len(a) != 3 || a["app"] != "api" || a["extra"] != "x" {
+		t.Errorf("annotations = %v", a)
+	}
+	if d, _ := docs[0].Object.Object["data"].(map[string]any); len(d) != 4 || d["a"] != nil || d["c"] != "v" || d["1"] != "one" {
+		t.Errorf("data = %v", d)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	goyaml "go.yaml.in/yaml/v2"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
@@ -117,6 +118,15 @@ func decode(path string, index, start int, lines []string) (Document, bool) {
 		d.Err = fmt.Errorf("document %d: %w", index, err)
 		return d, true
 	}
+	// The strict YAML check compares typed keys, so 1 and "1", or true and
+	// "true", both pass it. The JSON conversion then keeps one of them, chosen
+	// by Go map order, and kubectl may keep the other. Any such collision
+	// leaves fewer map entries in the JSON than in the YAML.
+	var y any
+	if goyaml.UnmarshalStrict([]byte(raw), &y) != nil || entries(y) != entries(obj.Object) {
+		d.Err = fmt.Errorf("document %d: two keys convert to the same JSON key, such as 1 and \"1\"", index)
+		return d, true
+	}
 	// kubectl applies each item of a list, which checks of the list itself
 	// would never see.
 	if obj.IsList() {
@@ -173,6 +183,26 @@ func countObjects(s string) int {
 			n++
 		}
 	}
+}
+
+// entries counts the map entries in v, nested ones included.
+func entries(v any) int {
+	n := 0
+	switch v := v.(type) {
+	case map[any]any:
+		for _, e := range v {
+			n += 1 + entries(e)
+		}
+	case map[string]any:
+		for _, e := range v {
+			n += 1 + entries(e)
+		}
+	case []any:
+		for _, e := range v {
+			n += entries(e)
+		}
+	}
+	return n
 }
 
 // ReadFile reads and parses one regular file of at most MaxFileBytes.
