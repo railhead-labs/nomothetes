@@ -52,9 +52,12 @@ var families = map[kinds.Family]familyRules{
 // all empty or absent (every Cilium agent rejects it); nodeSelector in any
 // CiliumNetworkPolicy; nodeSelector in a candidate CCNP; a spec.log.value that
 // starts with "nmt:"; more than one L7 type in one toPorts entry; Kafka,
-// l7proto or l7 rules when opts.CiliumMinor is 0 or at least 20; a kind that
-// is not served or belongs to the other owner kind; an embedded generateName,
-// or a name other than owner.Name. Render never changes spec.
+// l7proto or l7 rules when opts.CiliumMinor is 0 or at least 20; on earlier
+// minors, an l7 list without l7proto, or a non-empty one beside an empty
+// l7proto (Cilium rejects both); a kind that is not served or belongs to the
+// other owner kind; an embedded generateName, or a name other than
+// owner.Name. Render never changes spec. Children carry no null map entry:
+// the API server would prune it (dropNulls).
 func Render(owner Owner, spec *v1alpha1.ManagedPolicySpec, opts Options) (*Result, error) {
 	r, _, err := render(owner, spec, opts)
 	return r, err
@@ -153,7 +156,10 @@ func decode(owner Owner, u *unstructured.Unstructured, base string, role v1alpha
 }
 
 // assemble builds a child from in: apiVersion, kind, the child metadata, and
-// spec and specs. Every other top-level field (status) is dropped.
+// spec and specs. Every other top-level field (status) is dropped, and so is
+// every null map entry the API server would prune (dropNulls), before the
+// hash. Primaries and candidates pass through here; a probe is a copy of a
+// primary.
 func assemble(in *input) (*Child, error) {
 	obj := map[string]any{
 		"apiVersion": in.obj["apiVersion"],
@@ -165,6 +171,7 @@ func assemble(in *input) (*Child, error) {
 			obj[f] = v
 		}
 	}
+	dropNulls(obj)
 	u := &unstructured.Unstructured{Object: obj}
 	h, err := ContentHash(u)
 	if err != nil {

@@ -3,10 +3,9 @@ package render
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
-
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/nomothetes/nomothetes/api/v1alpha1"
 )
@@ -30,7 +29,11 @@ func TestInvariants(t *testing.T) {
 				checkCommon(t, owner, c)
 			}
 			if r.Candidate != nil {
-				checkCandidate(t, owner, r.Candidate, r.Primary == nil)
+				author, err := p.PolicySpec().CandidateObject()
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkCandidate(t, owner, r.Candidate, author.Object, r.Primary == nil)
 			}
 			if r.Primary != nil {
 				if r.Primary.Object.GetName() != owner.Name {
@@ -83,7 +86,10 @@ func checkCommon(t *testing.T, owner Owner, c *Child) {
 	}
 }
 
-func checkCandidate(t *testing.T, owner Owner, c *Child, firstPolicy bool) {
+// checkCandidate checks a rendered candidate. author is the embedded candidate
+// as written, so the first-policy check can compare each toPorts entry with
+// the author's.
+func checkCandidate(t *testing.T, owner Owner, c *Child, author map[string]any, firstPolicy bool) {
 	t.Helper()
 	if want, _ := CandidateName(owner.Name, c.RenderedHash); c.Object.GetName() != want || !IsReservedName(want) {
 		t.Errorf("candidate name %q, want %q", c.Object.GetName(), want)
@@ -117,17 +123,39 @@ func checkCandidate(t *testing.T, owner Owner, c *Child, firstPolicy bool) {
 	}
 	if firstPolicy {
 		dnsStar := map[string]any{"dns": []any{map[string]any{"matchPattern": "*"}}}
-		walkPortRules(t, c.Object, func(pr map[string]any) {
-			kind, _, err := l7Type(pr, "")
+		walkPortRulePairs(t, c.Object.Object, author, func(path string, got, written map[string]any) {
+			// Decide as reduceL7 does, from the author's entry: L7 that Cilium
+			// does not act on (an empty or null list, an empty l7proto) is L4 only.
+			kind, _, err := l7Type(written, path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if kind != L7None && !reflect.DeepEqual(pr[fieldRules], dnsStar) {
-				t.Errorf("a first-policy candidate keeps only DNS matchPattern \"*\" as L7, got %v", pr[fieldRules])
+			switch {
+			case kind == L7None || l7Empty(written, kind):
+				// Left as written, minus the proxy fields (checked below)
+				// and the nulls every child drops.
+				want := map[string]any{}
+				for k, v := range written {
+					if !slices.Contains(proxyFields, k) {
+						want[k] = v
+					}
+				}
+				dropNulls(want)
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s: a first-policy candidate keeps an L4-only entry as written, got %v, want %v", path, got, want)
+				}
+			case kind == L7DNS:
+				if !reflect.DeepEqual(got[fieldRules], dnsStar) {
+					t.Errorf("%s: a first-policy candidate reduces DNS rules to matchPattern \"*\", got %v", path, got[fieldRules])
+				}
+			default:
+				if v, ok := got[fieldRules]; ok {
+					t.Errorf("%s: a first-policy candidate keeps only DNS matchPattern \"*\" as L7, got %v", path, v)
+				}
 			}
 			for _, f := range proxyFields {
-				if _, ok := pr[f]; ok {
-					t.Errorf("a first-policy candidate must not keep %s", f)
+				if _, ok := got[f]; ok {
+					t.Errorf("%s: a first-policy candidate must not keep %s", path, f)
 				}
 			}
 		})
@@ -167,20 +195,36 @@ func checkProbe(t *testing.T, owner Owner, p *Child) {
 	}
 }
 
-// walkPortRules calls fn for every toPorts entry of every allow rule.
-func walkPortRules(t *testing.T, u *unstructured.Unstructured, fn func(map[string]any)) {
+// walkPortRulePairs calls fn for every toPorts entry of every allow rule of
+// the rendered object got, with the author's entry at the same path in
+// written. Rendering keeps rule, allow and toPorts indexes; it only adds
+// "- {}" (no toPorts) to a direction that held only deny rules.
+func walkPortRulePairs(t *testing.T, got, written map[string]any, fn func(path string, got, written map[string]any)) {
 	t.Helper()
-	rules, err := rulesOf(u.Object, "")
+	gotRules, err := rulesOf(got, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, r := range rules {
+	writtenRules, err := rulesOf(written, "")
+	if err != nil || len(writtenRules) != len(gotRules) {
+		t.Fatalf("author rules: %d, rendered: %d, %v", len(writtenRules), len(gotRules), err)
+	}
+	for i, r := range gotRules {
 		for _, dir := range []string{fieldIngress, fieldEgress} {
 			allows, _ := mapList(r.m, dir, "")
-			for _, a := range allows {
+			writtenAllows, _ := mapList(writtenRules[i].m, dir, "")
+			for j, a := range allows {
+				ap := at(r.path+"."+dir, j)
 				ports, _ := mapList(a, fieldToPorts, "")
-				for _, pr := range ports {
-					fn(pr)
+				var writtenPorts []map[string]any
+				if j < len(writtenAllows) {
+					writtenPorts, _ = mapList(writtenAllows[j], fieldToPorts, "")
+				}
+				if len(ports) != len(writtenPorts) {
+					t.Fatalf("%s: %d toPorts entries, the author wrote %d", ap, len(ports), len(writtenPorts))
+				}
+				for k, pr := range ports {
+					fn(at(ap+"."+fieldToPorts, k), pr, writtenPorts[k])
 				}
 			}
 		}

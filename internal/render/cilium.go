@@ -65,6 +65,45 @@ func l7Type(portRule map[string]any, path string) (L7Type, string, error) {
 	return L7None, "", invalid(path+"."+fieldRules, "may hold only one L7 rule type (http, kafka, dns or l7proto); Cilium rejects more")
 }
 
+// msgL7WithoutL7Proto is the InvalidSpec message for an l7 list that Cilium
+// rejects because it has no l7proto.
+const msgL7WithoutL7Proto = "may only be set with a non-empty l7proto: Cilium rejects l7 rules without one"
+
+// l7WithoutL7Proto reports whether a toPorts entry holds an l7 value (present
+// and not null) that Cilium 1.18 and 1.19 reject for want of an l7proto. When
+// kafkaRemoved (minor 0, or 20 and later), checkCilium refuses every l7
+// before it asks this.
+//   - l7proto absent, or null (the API server prunes it): the CRD gives rules
+//     a oneOf that needs an http, kafka, dns or l7proto key
+//     (ciliumnetworkpolicies.yaml: 1.18.17 line 717, 1.19.11 line 724, and
+//     the same in specs and in the CCNP), so the API server rejects the
+//     object whatever the l7 list holds. l7Type already refuses http, kafka
+//     or dns beside l7.
+//   - l7proto "": the CRD is satisfied, and L7Rules.sanitize rejects
+//     `pr.L7 != nil && pr.L7Proto == ""` (pkg/policy/api/rule_validation.go:
+//     1.18.17 line 542, 1.19.11 line 528), which every agent and the
+//     operator's validator run. PortRule.sanitize calls it only when
+//     !pr.Rules.IsEmpty() (1.18.17 line 617, 1.19.11 line 603), and IsEmpty
+//     counts list lengths (L7Rules.Len in pkg/policy/api/l4.go), so an empty
+//     l7 list beside l7proto "" is L4 only and accepted. A value of the wrong
+//     type is not empty (the CRD rejects it).
+func l7WithoutL7Proto(portRule map[string]any) bool {
+	rules, _ := portRule[fieldRules].(map[string]any)
+	l7 := rules["l7"]
+	if l7 == nil {
+		return false
+	}
+	proto, present := rules["l7proto"]
+	if !present || proto == nil {
+		return true
+	}
+	if proto != "" {
+		return false
+	}
+	list, isList := l7.([]any)
+	return !isList || len(list) > 0
+}
+
 // kafkaRemoved reports whether Kafka and l7proto rules are gone in this
 // Cilium minor. 0 (unknown) renders with the newest supported minor, 1.20.
 // Minors below 18 are unsupported; they render like 1.18.
@@ -145,6 +184,9 @@ func checkCilium(in *input, opts Options) error {
 					}
 					if (t == L7Kafka || t == L7Proto) && kafkaRemoved(opts.CiliumMinor) {
 						return invalid(pp+".rules."+key, "Kafka, l7proto and l7 rules were removed in Cilium 1.20")
+					}
+					if t == L7Proto && l7WithoutL7Proto(pr) {
+						return invalid(pp+".rules.l7", msgL7WithoutL7Proto)
 					}
 				}
 			}
