@@ -47,6 +47,7 @@ manifests: $(CONTROLLER_GEN) ## Generate CRDs into config/crd/bases.
 .PHONY: verify-generated
 verify-generated: generate manifests ## Fail if generated files are stale (needs git).
 	git diff --exit-code -- api config/crd
+	@untracked="$$(git ls-files --others --exclude-standard -- api config/crd)"; if [ -n "$$untracked" ]; then echo "untracked generated files:"; echo "$$untracked"; exit 1; fi
 
 .PHONY: test
 test: ## Unit tests. No envtest, no cluster.
