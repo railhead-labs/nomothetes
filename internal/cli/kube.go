@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -13,6 +14,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/nomothetes/nomothetes/api/v1alpha1"
 	"github.com/nomothetes/nomothetes/internal/envelope"
@@ -80,7 +82,11 @@ func newKubeFromConfig(contextName string, cfg *rest.Config) (*Kube, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := client.New(cfg, client.Options{Scheme: scheme})
+	// Without Log, client.New uses controller-runtime's global logger, which
+	// prints a stack trace to stderr if SetLogger was not called within 30
+	// seconds of start. logr.Discard() would not help: client.New treats it
+	// as unset.
+	c, err := client.New(cfg, client.Options{Scheme: scheme, Log: logr.New(ctrllog.NullLogSink{})})
 	if err != nil {
 		return nil, err
 	}
