@@ -1,0 +1,17 @@
+# Build output and pinned tools (make tools, make build)
+/bin/
+/dist/
+
+# Go test artefacts
+*.test
+*.out
+/coverage.*
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+
+# Local agent tooling state (may hold private data; never commit)
+/.claude-flow/
+/.swarm/
