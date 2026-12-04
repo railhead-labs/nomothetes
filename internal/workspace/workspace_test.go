@@ -243,3 +243,34 @@ func TestParseRejectsLayoutOutsideRepository(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRejectsMoreThanOneDocument(t *testing.T) {
+	const one = "clusters:\n- {name: a, context: a, class: dev, delivery: direct, clusterUID: u}\n"
+	for name, doc := range map[string]string{
+		"separator before waves": strings.Replace(sample, "waves:", "---\nwaves:", 1),
+		"empty first document":   "---\n# note\n---\n" + one,
+		"trailing separator":     one + "---\n",
+		"document after end":     "clusters: []\n...\n" + one,
+		"two flow mappings":      "{clusters: []}{clusters: []}",
+		"two JSON objects":       "{\"clusters\": []}\n{\"clusters\": []}\n",
+		"JSON then YAML":         "{\"clusters\": []}\nwaves: []\n",
+	} {
+		_, err := Parse([]byte(doc))
+		if err == nil || !strings.Contains(err.Error(), "exactly one YAML document") {
+			t.Errorf("%s: Parse must reject more than one document, got %v", name, err)
+		}
+	}
+	for name, doc := range map[string]string{
+		"leading separator": "---\n" + one,
+		"end marker":        one + "...\n",
+		"comment only":      "# nothing yet\n",
+		"empty":             "",
+	} {
+		if _, err := Parse([]byte(doc)); err != nil {
+			t.Errorf("%s: Parse must accept a single document: %v", name, err)
+		}
+	}
+	if w := mustParse(t, "---\n"+sample); len(w.Waves) != 3 || len(w.Gates.BypassApprovers) != 1 {
+		t.Fatalf("a leading separator must keep the document: %+v", w)
+	}
+}

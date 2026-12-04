@@ -4,14 +4,17 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strings"
 	"time"
 
+	goyaml "go.yaml.in/yaml/v2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	sigsjson "sigs.k8s.io/json"
@@ -127,6 +130,17 @@ func Load(path string) (*Workspace, error) {
 
 // Parse decodes a workspace strictly, fills the default layout and validates it.
 func Parse(data []byte) (*Workspace, error) {
+	// YAMLToJSONStrict converts only the first document and drops the rest,
+	// so a "---" line before waves: would hide the waves from nomo while a
+	// reviewer still reads them.
+	dec := goyaml.NewDecoder(bytes.NewReader(data))
+	var first, extra any
+	if err := dec.Decode(&first); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("the workspace file must hold exactly one YAML document")
+	}
 	// yaml.UnmarshalStrict decodes through encoding/json, which matches keys
 	// without regard to case, so a hidden `clusteruid` or `minobserve` could
 	// override the key a reviewer reads. sigs.k8s.io/json matches
