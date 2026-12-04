@@ -68,6 +68,9 @@ func TestDesiredSpecHashSurvivesTheAPIServer(t *testing.T) {
 	}
 	cfg, err := env.Start()
 	if err != nil {
+		// Start can fail after the control plane is up (for example when it
+		// installs the CRDs), and it does not stop it then.
+		_ = env.Stop()
 		t.Fatalf("envtest start: %v", err)
 	}
 	t.Cleanup(func() {
