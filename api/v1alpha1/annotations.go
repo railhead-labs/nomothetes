@@ -1,12 +1,13 @@
 package v1alpha1
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"regexp"
+	"strings"
+
+	sigsjson "sigs.k8s.io/json"
 )
 
 var sha256RefRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -97,15 +98,22 @@ func decodeStrict(s string, v any) error {
 	if s == "" {
 		return errors.New("empty value")
 	}
-	dec := json.NewDecoder(bytes.NewReader([]byte(s)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
+	// encoding/json matches keys to fields without regard to case and lets a
+	// duplicate key overwrite the first value, so a value could carry a hidden
+	// second name or uid. sigs.k8s.io/json matches case-sensitively and reports
+	// both; like json.Unmarshal, it also rejects trailing data.
+	strict, err := sigsjson.UnmarshalStrict([]byte(s), v, sigsjson.DisallowDuplicateFields, sigsjson.DisallowUnknownFields)
+	if err != nil {
 		return err
 	}
-	// dec.More() would miss trailing data that starts with '}' or ']', so read
-	// one more token and require the end of input.
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return errors.New("trailing data")
+	if len(strict) == 0 {
+		return nil
 	}
-	return nil
+	// One line, not errors.Join: findings sanitize newlines away, which would
+	// run the messages together.
+	msgs := make([]string, len(strict))
+	for i, e := range strict {
+		msgs[i] = e.Error()
+	}
+	return errors.New(strings.Join(msgs, "; "))
 }

@@ -34,6 +34,8 @@ func TestParseAdoptRefRejects(t *testing.T) {
 		good + `]`,
 		good + ` x`,
 		good + `{}`,
+		strings.Replace(good, `"name":"api"`, `"name":"api","NAME":"db"`, 1),
+		strings.Replace(good, `"name":"api"`, `"name":"api","name":"db"`, 1),
 	} {
 		if _, err := ParseAdoptRef(bad); err == nil {
 			t.Errorf("ParseAdoptRef(%q) should fail", bad)
