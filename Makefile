@@ -1,5 +1,6 @@
 # Nomothetes build. Run `make help` for the targets.
-SHELL := /usr/bin/env bash
+# The flags are in SHELL too because GNU make 3.81 (the macOS default) ignores .SHELLFLAGS.
+SHELL := /usr/bin/env bash -eu -o pipefail
 .SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := help
 
