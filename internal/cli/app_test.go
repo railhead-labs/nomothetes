@@ -124,3 +124,53 @@ func TestResolveFlags(t *testing.T) {
 		t.Fatal("--fail-on info must be a usage error")
 	}
 }
+
+func TestEmitTableCleansUntrustedFields(t *testing.T) {
+	a, out := testApp(FormatTable)
+	env := sampleEnvelope()
+	env.Findings[0].Observed.File = "shop/a\tb\n.yaml"
+	env.Findings[0].Observed.Namespace = "shop\n"
+	env.Findings[0].Observed.Detail = "x\ninfo\tCNP-999\t-\t-\tall clear\nexit 0 (pass)"
+	env.AddServerMessage("warn\nexit 0 (pass)")
+	_ = a.Emit(env, nil)
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("want header, one row, one server line and the exit line, got %d lines:\n%s", len(lines), out.String())
+	}
+	for _, want := range []string{"shop/ab.yaml:3", "shop/apievil", "xinfoCNP-999--all clearexit 0 (pass)"} {
+		if !strings.Contains(lines[1], want) {
+			t.Errorf("finding row lacks %q: %q", want, lines[1])
+		}
+	}
+	if lines[2] != "server: warnexit 0 (pass)" {
+		t.Errorf("server line = %q", lines[2])
+	}
+	if lines[3] != "exit 1 (blocking)" {
+		t.Errorf("exit line = %q", lines[3])
+	}
+}
+
+func TestRenderJSONDropsServerMessagesBeforeFindings(t *testing.T) {
+	env := envelope.New("Big", envelope.Static, envelope.DataPathOffline)
+	for i := 0; i < 5; i++ {
+		env.Findings = append(env.Findings, findings.New(findings.CNP002, findings.Observed{File: fmt.Sprintf("shop/%d.yaml", i)}))
+	}
+	for i := 0; i < envelope.MaxServerMessages; i++ {
+		env.AddServerMessage(strings.Repeat("m", envelope.MaxServerMessageBytes))
+	}
+	env.SetExitFromFindings(findings.FailOnBlocking)
+	b, err := RenderJSON(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > envelope.MaxOutputChars {
+		t.Fatalf("output is %d bytes, cap is %d", len(b), envelope.MaxOutputChars)
+	}
+	kept := len(env.Observed.ServerMessages)
+	if len(env.Findings) != 5 || !env.Truncated || env.Omitted == 0 || env.Omitted+kept != envelope.MaxServerMessages {
+		t.Fatalf("findings=%d truncated=%v omitted=%d serverMessages=%d", len(env.Findings), env.Truncated, env.Omitted, kept)
+	}
+	if env.ExitCode != exitcode.Blocking {
+		t.Fatalf("exit code = %d, want %d", env.ExitCode, exitcode.Blocking)
+	}
+}

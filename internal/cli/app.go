@@ -138,21 +138,28 @@ func (a *App) writeJSON(env *envelope.Envelope) error {
 
 // RenderJSON returns the sanitized JSON of env. It sets env.Sanitized, and
 // when the result exceeds envelope.MaxOutputChars it drops items, then the
-// last (lowest-severity) findings, setting Truncated and Omitted.
+// last server messages, then the last (lowest-severity) findings, setting
+// Truncated and Omitted. Server messages go before findings because their
+// caps alone allow more than MaxOutputChars.
 func RenderJSON(env *envelope.Envelope) ([]byte, error) {
+	droppable := func() int {
+		return len(env.Items) + len(env.Observed.ServerMessages) + len(env.Findings)
+	}
 	for {
 		b, err := sanitizedJSON(env)
 		if err != nil {
 			return nil, err
 		}
-		n := len(env.Items) + len(env.Findings)
+		n := droppable()
 		if len(b) <= envelope.MaxOutputChars || n == 0 {
 			return b, nil
 		}
 		drop := max(1, n*(len(b)-envelope.MaxOutputChars)/len(b))
-		for ; drop > 0 && len(env.Items)+len(env.Findings) > 0; drop-- {
+		for ; drop > 0 && droppable() > 0; drop-- {
 			if len(env.Items) > 0 {
 				env.Items = env.Items[:len(env.Items)-1]
+			} else if len(env.Observed.ServerMessages) > 0 {
+				env.Observed.ServerMessages = env.Observed.ServerMessages[:len(env.Observed.ServerMessages)-1]
 			} else {
 				env.Findings = env.Findings[:len(env.Findings)-1]
 			}
@@ -191,14 +198,16 @@ func (a *App) writeTable(env *envelope.Envelope, table TableFunc) error {
 		tw := tabwriter.NewWriter(&buf, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(tw, "SEVERITY\tCODE\tWHERE\tOBJECT\tMESSAGE")
 		for _, f := range env.Findings {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", severityLabel(f), f.Code, where(f), object(f), message(f))
+			// clean, not just the final Text pass: Text keeps newline and tab,
+			// which in an observed string would forge rows and columns.
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", severityLabel(f), f.Code, clean(where(f)), clean(object(f)), clean(message(f)))
 		}
 		if err := tw.Flush(); err != nil {
 			return err
 		}
 	}
 	for _, m := range env.Observed.ServerMessages {
-		fmt.Fprintf(&buf, "server: %s\n", m)
+		fmt.Fprintf(&buf, "server: %s\n", clean(m))
 	}
 	if env.Truncated {
 		fmt.Fprintf(&buf, "(output truncated: %d omitted)\n", env.Omitted)

@@ -13,7 +13,8 @@ import (
 const Schema = "nomothetes.io/cli/v1"
 
 // MaxOutputChars caps one printed result. The output layer drops items, then
-// the lowest-severity findings, and sets truncated and omitted.
+// server messages, then the lowest-severity findings, and sets truncated and
+// omitted.
 const MaxOutputChars = 20000
 
 // Server message caps.
