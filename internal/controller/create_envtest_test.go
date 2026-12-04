@@ -1,0 +1,369 @@
+//go:build envtest
+
+package controller
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/nomothetes/nomothetes/api/v1alpha1"
+	"github.com/nomothetes/nomothetes/internal/findings"
+	"github.com/nomothetes/nomothetes/internal/render"
+)
+
+func TestCreatePrimaryChild(t *testing.T) {
+	ns := newNamespace(t)
+	createMP(t, ns, "api", cnpSpec("api"), nil)
+	mp := waitCondition(t, ns, "api", v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+
+	child := mustGetCilium(t, ns, "api")
+	labels := child.GetLabels()
+	if labels[v1alpha1.LabelManagedBy] != v1alpha1.LabelManagedByValue || labels[v1alpha1.LabelOwner] != ns+".api" {
+		t.Fatalf("child labels = %v", labels)
+	}
+	if _, ok := labels[v1alpha1.LabelProtected]; ok {
+		t.Fatal("an unprotected child must not carry the protected label")
+	}
+	ref := metav1.GetControllerOf(child)
+	if ref == nil || ref.UID != mp.UID || ref.Kind != v1alpha1.KindManagedPolicy || ref.BlockOwnerDeletion == nil || !*ref.BlockOwnerDeletion {
+		t.Fatalf("controller ownerReference = %+v (envtest has no GC, so the reference is what we check)", ref)
+	}
+	if child.GetNamespace() != ns {
+		t.Fatalf("child namespace = %q", child.GetNamespace())
+	}
+	for _, mf := range child.GetManagedFields() {
+		if mf.Operation == metav1.ManagedFieldsOperationUpdate && mf.Manager != v1alpha1.FieldManagerOperator && mf.Subresource == "" {
+			t.Fatalf("child written by field manager %q", mf.Manager)
+		}
+	}
+
+	res := rendered(t, mp)
+	if len(mp.Status.Children) != 1 {
+		t.Fatalf("children = %+v", mp.Status.Children)
+	}
+	c := mp.Status.Children[0]
+	if c.Role != v1alpha1.RolePrimary || c.Name != "api" || c.Namespace != ns || c.UID != string(child.GetUID()) ||
+		c.RenderedHash != res.Primary.RenderedHash || c.ValidatedHash != c.RenderedHash || c.Verdict != v1alpha1.VerdictValid || c.AppliedAt == nil {
+		t.Fatalf("child status = %+v", c)
+	}
+	if mp.Status.ObservedGeneration != mp.Generation {
+		t.Fatalf("observedGeneration = %d, generation %d", mp.Status.ObservedGeneration, mp.Generation)
+	}
+	for _, ct := range []string{v1alpha1.ConditionApplied, v1alpha1.ConditionAccepted, v1alpha1.ConditionDrifted} {
+		if cd := condition(mp, ct); cd == nil || cd.ObservedGeneration != mp.Generation {
+			t.Fatalf("%s = %+v", ct, cd)
+		}
+	}
+	if mp.Status.CandidateSince != nil || mp.Status.Evidence != nil {
+		t.Fatal("no candidate: candidateSince and evidence stay empty")
+	}
+}
+
+func TestStatusWrittenByOperatorFieldManager(t *testing.T) {
+	ns := newNamespace(t)
+	createMP(t, ns, "api", cnpSpec("api"), nil)
+	mp := waitCondition(t, ns, "api", v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+	found := false
+	for _, mf := range mp.GetManagedFields() {
+		if mf.Subresource == "status" {
+			if mf.Manager != v1alpha1.FieldManagerOperator {
+				t.Fatalf("status written by %q", mf.Manager)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no managedFields entry for the status subresource")
+	}
+}
+
+func TestCandidateOnlyGetsAContentNamedChild(t *testing.T) {
+	ns := newNamespace(t)
+	createMP(t, ns, "api", nil, cnpSpec("api"))
+	mp := waitCondition(t, ns, "api", v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+	want := rendered(t, mp).Candidate.Object.GetName()
+	if !strings.HasPrefix(want, "api-nmt-c") {
+		t.Fatalf("candidate name %q", want)
+	}
+	child := mustGetCilium(t, ns, want)
+	if mp.Status.CandidateSince == nil || !mp.Status.CandidateSince.Equal(ptrTime(child.GetCreationTimestamp())) {
+		t.Fatalf("candidateSince = %v, child creationTimestamp = %v", mp.Status.CandidateSince, child.GetCreationTimestamp())
+	}
+	if c := mp.Status.Children; len(c) != 1 || c[0].Role != v1alpha1.RoleCandidate || c[0].Name != want {
+		t.Fatalf("children = %+v", c)
+	}
+	if _, err := getCilium(ns, "api"); !isNotFound(err) {
+		t.Fatalf("candidate-only MP must not create a primary: %v", err)
+	}
+}
+
+// Each candidate content is a new child created before the old one is
+// deleted, so candidateSince is always the server's creationTimestamp.
+func TestNewCandidateContentReplacesTheChild(t *testing.T) {
+	ns := newNamespace(t)
+	createMP(t, ns, "api", cnpSpec("api"), cnpSpec("api"))
+	mp := waitCondition(t, ns, "api", v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+	oldName := rendered(t, mp).Candidate.Object.GetName()
+	oldSince := mp.Status.CandidateSince
+
+	updateMP(t, ns, "api", func(m *v1alpha1.ManagedPolicy) {
+		m.Spec.Candidate = raw(t, embedded("CiliumNetworkPolicy", "api", cnpSpec("api-v2")))
+	})
+	mp = waitCondition(t, ns, "api", v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+	newName := rendered(t, mp).Candidate.Object.GetName()
+	if newName == oldName {
+		t.Fatal("new content must give a new candidate name")
+	}
+	child := mustGetCilium(t, ns, newName)
+	eventually(t, waitShort, func() error {
+		if _, err := getCilium(ns, oldName); !isNotFound(err) {
+			return errString("old candidate still exists")
+		}
+		return nil
+	})
+	mp = getMP(t, ns, "api")
+	if mp.Status.CandidateSince == nil || !mp.Status.CandidateSince.Equal(ptrTime(child.GetCreationTimestamp())) {
+		t.Fatalf("candidateSince = %v (was %v), new child created %v", mp.Status.CandidateSince, oldSince, child.GetCreationTimestamp())
+	}
+}
+
+// Promotion: candidate moves to resource. The primary is updated through the
+// probe, then the candidate is deleted.
+func TestPromotionDeletesTheCandidateAfterThePrimaryUpdate(t *testing.T) {
+	ns := newNamespace(t)
+	createMP(t, ns, "api", cnpSpec("api"), cnpSpec("api-v2"))
+	mp := waitCondition(t, ns, "api", v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+	candName := rendered(t, mp).Candidate.Object.GetName()
+
+	updateMP(t, ns, "api", func(m *v1alpha1.ManagedPolicy) {
+		m.Spec.Resource = m.Spec.Candidate
+		m.Spec.Candidate = nil
+	})
+	mp = waitCondition(t, ns, "api", v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+	primary := mustGetCilium(t, ns, "api")
+	sel := primary.Object["spec"].(map[string]any)["endpointSelector"].(map[string]any)["matchLabels"].(map[string]any)["app"]
+	if sel != "api-v2" {
+		t.Fatalf("primary selector = %v, want the promoted content", sel)
+	}
+	eventually(t, waitShort, func() error {
+		if _, err := getCilium(ns, candName); !isNotFound(err) {
+			return errString("candidate still exists after promotion")
+		}
+		return nil
+	})
+	if mp.Status.CandidateSince != nil {
+		t.Fatal("candidateSince must clear when the candidate is gone")
+	}
+}
+
+// status.appliedBy copies the annotations `nomo apply` writes. Consents are
+// bound to content (design §16.3 items 3 and 4): status lists only those
+// bound to the hash of the live spec, and none once the spec changes.
+func TestAppliedByCopiedFromAnnotations(t *testing.T) {
+	ns := newNamespace(t)
+	planHash := strings.Repeat("0f", 32)
+	createMP(t, ns, "api", cnpSpec("api"), nil, func(m *v1alpha1.ManagedPolicy) {
+		// As `nomo apply` does: bind to the hash of the desired spec, computed
+		// before the API server stores it. The narrowing entry approves other
+		// content, as an entry kept from an earlier spec would, and must not
+		// be listed.
+		h, err := render.DesiredSpecHash(&m.Spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bound, err := findings.BindConsents([]findings.Consent{findings.ConsentWidening, findings.ConsentAdopt}, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bound = append(bound, findings.BoundConsent{Consent: findings.ConsentNarrowing, Hash: "sha256:" + strings.Repeat("ab", 32)})
+		m.Annotations = map[string]string{
+			v1alpha1.AnnotationAppliedBy: "alice",
+			v1alpha1.AnnotationConsents:  findings.FormatConsentAnnotation(bound),
+			v1alpha1.AnnotationPlanHash:  planHash,
+		}
+	})
+	mp := waitCondition(t, ns, "api", v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+	ab := mp.Status.AppliedBy
+	if ab == nil || ab.User != "alice" || !slices.Equal(ab.Consents, []string{"adopt", "widening"}) || ab.PlanHash != planHash {
+		t.Fatalf("appliedBy = %+v", ab)
+	}
+
+	// An annotation change does not bump the generation; the
+	// AnnotationChanged predicate must still trigger a reconcile.
+	gen := mp.Generation
+	updateMP(t, ns, "api", func(m *v1alpha1.ManagedPolicy) { m.Annotations[v1alpha1.AnnotationAppliedBy] = "bob" })
+	eventually(t, waitShort, func() error {
+		mp = getMP(t, ns, "api")
+		if mp.Status.AppliedBy == nil || mp.Status.AppliedBy.User != "bob" {
+			return errString("appliedBy not updated")
+		}
+		return nil
+	})
+	if mp.Generation != gen {
+		t.Fatal("an annotation change must not bump the generation")
+	}
+
+	// A later spec change keeps the annotation, but its entries approved the
+	// old content, so status lists no consent for the new generation.
+	updateMP(t, ns, "api", func(m *v1alpha1.ManagedPolicy) {
+		m.Spec.Resource = raw(t, embedded("CiliumNetworkPolicy", "api", cnpSpec("api-v2")))
+	})
+	eventually(t, waitShort, func() error {
+		mp = getMP(t, ns, "api")
+		if mp.Generation == gen || mp.Status.ObservedGeneration != mp.Generation {
+			return errString("new generation not observed yet")
+		}
+		if ab := mp.Status.AppliedBy; ab == nil || ab.User != "bob" || len(ab.Consents) != 0 {
+			return fmt.Errorf("appliedBy = %+v, want bob and no consents", ab)
+		}
+		return nil
+	})
+}
+
+func TestInvalidSpecFromTheRenderer(t *testing.T) {
+	ns := newNamespace(t)
+	createMP(t, ns, "api", cnpSpec("api"), nil, func(m *v1alpha1.ManagedPolicy) {
+		obj := embedded("CiliumNetworkPolicy", "api", cnpSpec("api"))
+		obj["metadata"].(map[string]any)["finalizers"] = []any{"example.com/hold"}
+		m.Spec.Resource = raw(t, obj)
+	})
+	mp := waitCondition(t, ns, "api", v1alpha1.ConditionApplied, metav1.ConditionFalse, v1alpha1.ReasonInvalidSpec)
+	if r := condition(mp, v1alpha1.ConditionReady); r.Reason != v1alpha1.ReasonNotApplied {
+		t.Fatalf("Ready = %+v", r)
+	}
+	if mp.Status.LastFailure == nil || mp.Status.LastFailure.Reason != v1alpha1.ReasonInvalidSpec || mp.Status.LastFailure.Generation != mp.Generation {
+		t.Fatalf("lastFailure = %+v", mp.Status.LastFailure)
+	}
+	if _, err := getCilium(ns, "api"); !isNotFound(err) {
+		t.Fatalf("an invalid spec must not create a child: %v", err)
+	}
+}
+
+// ShadowUnsafe (design §16.3 item 8): when Cilium would force
+// enableDefaultDeny to true, no candidate is written and an existing one is
+// deleted, because it would enforce. A setting that is false, missing or not
+// a boolean counts as unsafe.
+func TestShadowUnsafeRemovesTheCandidate(t *testing.T) {
+	for _, tc := range []struct{ name, value string }{
+		{"false", "false"},
+		{"missing", ""}, // setCiliumConfig deletes the key
+		{"not a boolean", "maybe"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ns := newNamespace(t)
+			createMP(t, ns, "api", cnpSpec("api"), cnpSpec("api-v2"))
+			mp := waitCondition(t, ns, "api", v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+			candName := rendered(t, mp).Candidate.Object.GetName()
+			mustGetCilium(t, ns, candName)
+
+			restore := setCiliumConfig(t, "enable-non-default-deny-policies", tc.value)
+			defer restore()
+			touch(t, ns, "api")
+			mp = waitCondition(t, ns, "api", v1alpha1.ConditionApplied, metav1.ConditionFalse, v1alpha1.ReasonShadowUnsafe)
+			waitGone(t, ns, candName)
+			if _, err := getCilium(ns, "api"); err != nil {
+				t.Fatalf("the primary stays: %v", err)
+			}
+			for _, c := range mp.Status.Children {
+				if c.Role == v1alpha1.RoleCandidate {
+					t.Fatalf("no candidate child may be recorded: %+v", c)
+				}
+			}
+			if mp.Status.CandidateSince != nil {
+				t.Fatal("candidateSince must clear")
+			}
+			if got := listOwned(t, ns, ns+".api"); len(got) != 1 || got[0] != "api" {
+				t.Fatalf("owned children = %v, want only the primary", got)
+			}
+		})
+	}
+}
+
+// An unsafe candidate does not wait for the primary (design §16.3 item 8).
+// Make before break keeps a stale child while the primary is held, here by
+// an update Cilium rejected, which stays held until the policy changes.
+func TestShadowUnsafeDoesNotWaitForAHeldPrimary(t *testing.T) {
+	ns := newNamespace(t)
+	createMP(t, ns, "api", cnpSpec("api"), cnpSpec("api-v2"))
+	mp := waitCondition(t, ns, "api", v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+	candName := rendered(t, mp).Candidate.Object.GetName()
+	mustGetCilium(t, ns, candName)
+
+	bad := cnpSpec("api-v3")
+	bad["description"] = "invalid"
+	updateMP(t, ns, "api", func(m *v1alpha1.ManagedPolicy) {
+		m.Spec.Resource = raw(t, embedded("CiliumNetworkPolicy", "api", bad))
+	})
+	waitCondition(t, ns, "api", v1alpha1.ConditionAccepted, metav1.ConditionFalse, v1alpha1.ReasonChildInvalid)
+	mustGetCilium(t, ns, candName)
+
+	restore := setCiliumConfig(t, "enable-non-default-deny-policies", "false")
+	defer restore()
+	touch(t, ns, "api")
+	waitCondition(t, ns, "api", v1alpha1.ConditionApplied, metav1.ConditionFalse, v1alpha1.ReasonShadowUnsafe)
+	waitGone(t, ns, candName)
+	primary := mustGetCilium(t, ns, "api")
+	if app, _, _ := unstructured.NestedString(primary.Object, "spec", "endpointSelector", "matchLabels", "app"); app != "api" {
+		t.Fatalf("the held primary must keep its content: app=%q", app)
+	}
+}
+
+// A cilium-config the operator cannot read makes candidates unsafe too
+// (design §16.3 item 8). A Forbidden read is unreadable at once (T3), so the
+// candidate goes at once; the rest of the pass waits for facts it can trust,
+// so the primary stays. Once cilium-config reads as shadow-safe again, the
+// candidate comes back.
+func TestUnreadableCiliumConfigRemovesTheCandidate(t *testing.T) {
+	ns := newNamespace(t)
+	createMP(t, ns, "api", cnpSpec("api"), cnpSpec("api-v2"))
+	mp := waitCondition(t, ns, "api", v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+	candName := rendered(t, mp).Candidate.Object.GetName()
+	mustGetCilium(t, ns, candName)
+
+	configFault.Store(true)
+	defer configFault.Store(false)
+	touch(t, ns, "api")
+	waitGone(t, ns, candName)
+	if _, err := getCilium(ns, "api"); err != nil {
+		t.Fatalf("the primary stays: %v", err)
+	}
+
+	configFault.Store(false)
+	touch(t, ns, "api")
+	mustGetCilium(t, ns, candName)
+	waitCondition(t, ns, "api", v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+}
+
+// A cilium-config read that fails for a short while with anything but
+// NotFound or Forbidden (here a server timeout) keeps the candidate (T3): the
+// pass is retried with back-off and deletes nothing until reads have failed
+// without a break for more than ciliumConfigGrace, 2 minutes, which this
+// test never reaches. A recreated candidate would restart candidateSince.
+func TestTransientCiliumConfigErrorKeepsTheCandidate(t *testing.T) {
+	ns := newNamespace(t)
+	createMP(t, ns, "api", cnpSpec("api"), cnpSpec("api-v2"))
+	mp := waitCondition(t, ns, "api", v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+	candName := rendered(t, mp).Candidate.Object.GetName()
+	cand := mustGetCilium(t, ns, candName)
+
+	before := configFailures.Load()
+	configTimeout.Store(true)
+	defer configTimeout.Store(false)
+	touch(t, ns, "api")
+	// The back-off starts at 5 ms, so three failed passes take well under a
+	// second. A pass that deleted the candidate would have done so by then.
+	eventually(t, waitShort, func() error {
+		if n := configFailures.Load() - before; n < 3 {
+			return fmt.Errorf("%d failed cilium-config reads, want 3", n)
+		}
+		return nil
+	})
+	if u, err := getCilium(ns, candName); err != nil || u.GetUID() != cand.GetUID() {
+		t.Fatalf("a short cilium-config failure must keep the candidate: err = %v", err)
+	}
+}
