@@ -23,16 +23,24 @@ func TestAdoptRefRoundTrip(t *testing.T) {
 }
 
 func TestParseAdoptRefRejects(t *testing.T) {
+	const good = `{"apiVersion":"cilium.io/v2","kind":"CiliumNetworkPolicy","name":"api","uid":"u"}`
 	for _, bad := range []string{
 		``,
 		`not json`,
 		`{"apiVersion":"cilium.io/v2","kind":"CiliumNetworkPolicy","name":"api"}`,
 		`{"apiVersion":"cilium.io/v2","kind":"CiliumNetworkPolicy","name":"api","uid":"u","extra":1}`,
 		`{"apiVersion":"cilium.io/v2","kind":"","name":"api","uid":"u"}`,
+		good + `}`,
+		good + `]`,
+		good + ` x`,
+		good + `{}`,
 	} {
 		if _, err := ParseAdoptRef(bad); err == nil {
 			t.Errorf("ParseAdoptRef(%q) should fail", bad)
 		}
+	}
+	if _, err := ParseAdoptRef(good + " \n"); err != nil {
+		t.Errorf("trailing whitespace must be accepted: %v", err)
 	}
 }
 
