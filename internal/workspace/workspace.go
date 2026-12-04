@@ -5,6 +5,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -13,6 +14,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+	sigsjson "sigs.k8s.io/json"
 	"sigs.k8s.io/yaml"
 )
 
@@ -106,6 +108,8 @@ var (
 	labelRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 	kindRE  = regexp.MustCompile(`^[a-z0-9]+$`)
 	tokenRE = regexp.MustCompile(`\{[a-z]+\}`)
+	// layoutTextRE is what the layout may hold outside its tokens.
+	layoutTextRE = regexp.MustCompile(`^[A-Za-z0-9._/-]*$`)
 )
 
 // Load reads and parses a workspace file.
@@ -123,8 +127,26 @@ func Load(path string) (*Workspace, error) {
 
 // Parse decodes a workspace strictly, fills the default layout and validates it.
 func Parse(data []byte) (*Workspace, error) {
+	// yaml.UnmarshalStrict decodes through encoding/json, which matches keys
+	// without regard to case, so a hidden `clusteruid` or `minobserve` could
+	// override the key a reviewer reads. sigs.k8s.io/json matches
+	// case-sensitively and reports duplicate and unknown fields.
+	j, err := yaml.YAMLToJSONStrict(data)
+	if err != nil {
+		return nil, err
+	}
 	var w Workspace
-	if err := yaml.UnmarshalStrict(data, &w); err != nil {
+	strict, err := sigsjson.UnmarshalStrict(j, &w, sigsjson.DisallowDuplicateFields, sigsjson.DisallowUnknownFields)
+	if err == nil && len(strict) > 0 {
+		// One line, not errors.Join: findings sanitize newlines away, which
+		// would run the messages together.
+		msgs := make([]string, len(strict))
+		for i, e := range strict {
+			msgs[i] = e.Error()
+		}
+		err = errors.New(strings.Join(msgs, "; "))
+	}
+	if err != nil {
 		return nil, err
 	}
 	if w.Layout == "" {
@@ -199,6 +221,13 @@ func validateLayout(layout string) error {
 	if !strings.HasSuffix(layout, ".yaml") {
 		return fmt.Errorf("layout must end in .yaml")
 	}
+	// gitops write joins Path's result to the repository directory, so the
+	// layout must stay inside it. An absolute layout has an empty first segment.
+	for _, seg := range strings.Split(layout, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("layout must be a relative path inside the repository")
+		}
+	}
 	seen := map[string]int{}
 	for _, tok := range tokenRE.FindAllString(layout, -1) {
 		seen[tok]++
@@ -211,6 +240,9 @@ func validateLayout(layout string) error {
 	}
 	for tok := range seen {
 		return fmt.Errorf("layout has unknown token %s", tok)
+	}
+	if !layoutTextRE.MatchString(tokenRE.ReplaceAllString(layout, "")) {
+		return fmt.Errorf("layout may contain only letters, digits, '.', '_', '-', '/' and the tokens {cluster}, {namespace}, {kind} and {name}")
 	}
 	return nil
 }

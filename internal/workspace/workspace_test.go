@@ -182,3 +182,64 @@ func TestLiveClusterUID(t *testing.T) {
 		t.Fatal("a missing kube-system namespace must be an error")
 	}
 }
+
+func TestParseRejectsCaseFoldedKeys(t *testing.T) {
+	cases := map[string]string{
+		"case-folded duplicate": "clusters:\n- {name: a, context: a, class: dev, Class: prod, delivery: direct, clusterUID: u}\n",
+		"hidden lowercase uid":  "clusters:\n- {name: a, context: a, class: dev, delivery: direct, clusterUID: u, clusteruid: v}\n",
+		"lone upper-case uid":   "clusters:\n- {name: a, context: a, class: dev, delivery: direct, CLUSTERUID: u}\n",
+		"lone case variant":     "clusters:\n- {name: a, context: a, class: dev, delivery: direct, clusterUID: u, Server: https://x.example}\n",
+		"hidden gate":           "clusters: []\ngates: {prod: {minObserve: 72h, minobserve: 1h}}\n",
+		"case-variant section":  "Clusters: []\n",
+	}
+	for name, doc := range cases {
+		if _, err := Parse([]byte(doc)); err == nil {
+			t.Errorf("%s: Parse should fail", name)
+		}
+	}
+	w, err := Parse([]byte("clusters:\n- {name: \"123\", context: \"1\", class: dev, delivery: direct, clusterUID: \"42\"}\n"))
+	if err != nil || w.Clusters[0].Name != "123" || w.Clusters[0].ClusterUID != "42" {
+		t.Fatalf("quoted values that look like numbers must parse: %+v, %v", w, err)
+	}
+}
+
+func TestParseRejectsLayoutOutsideRepository(t *testing.T) {
+	const tail = "{cluster}/{namespace}/{kind}-{name}.yaml"
+	// Each layout goes into a YAML double-quoted string, so \\, \x1b and \n
+	// below are YAML escapes.
+	for name, layout := range map[string]string{
+		"parent":        "../" + tail,
+		"grandparent":   "../../" + tail,
+		"parent inside": "x/../" + tail,
+		"current":       "./" + tail,
+		"absolute":      "/srv/" + tail,
+		"empty segment": "a//" + tail,
+		"backslash":     `..\\` + tail,
+		"colon":         "c:/" + tail,
+		"escape":        `a\x1b/` + tail,
+		"newline":       `a\n/` + tail,
+		"bidi":          "a\U0000202E/" + tail,
+		"space":         "my policies/" + tail,
+		"stray brace":   "{Env}/" + tail,
+	} {
+		_, err := Parse([]byte("clusters: []\nlayout: \"" + layout + "\"\n"))
+		if err == nil || !strings.Contains(err.Error(), "layout") {
+			t.Errorf("%s: Parse must reject the layout, got %v", name, err)
+		}
+	}
+	for _, layout := range []string{
+		DefaultLayout,
+		"gitops/policy/" + tail,
+		tail,
+		"Policies_v1.2/{cluster}/{namespace}/{kind}.{name}.yaml",
+	} {
+		w, err := Parse([]byte("clusters: []\nlayout: \"" + layout + "\"\n"))
+		if err != nil {
+			t.Errorf("layout %q must parse: %v", layout, err)
+			continue
+		}
+		if p, err := w.Path("dev-us", "shop", "CiliumNetworkPolicy", "api"); err != nil || strings.HasPrefix(p, "/") || strings.Contains(p, "..") {
+			t.Errorf("layout %q: Path = %q, %v", layout, p, err)
+		}
+	}
+}
