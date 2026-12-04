@@ -155,10 +155,12 @@ func TestInvalidUpdateLeavesTheChildUntouched(t *testing.T) {
 		t.Fatalf("lastFailure = %+v", f)
 	}
 
-	// The rejected content is not probed again on every reconcile.
-	time.Sleep(time.Second)
-	if _, err := getCilium(ns, render.ProbeName("api")); !isNotFound(err) {
-		t.Fatal("a known-invalid update must not be probed again")
+	// The rejected content is not probed again on every reconcile. A repeated
+	// probe lives only a few hundred milliseconds, so look throughout the second.
+	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if _, err := getCilium(ns, render.ProbeName("api")); !isNotFound(err) {
+			t.Fatal("a known-invalid update must not be probed again")
+		}
 	}
 
 	// A fix goes through the probe and lands.
