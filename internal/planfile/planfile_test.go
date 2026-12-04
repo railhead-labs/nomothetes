@@ -170,3 +170,39 @@ func TestSpecHashCoversSpecAndAnnotationsOnly(t *testing.T) {
 		t.Fatal("SpecHash must cover annotations")
 	}
 }
+
+// A standard JSON tool, or a reviewer reading the file, must see the same
+// plan Decode returns: no key that matches a field only when case is
+// ignored, no duplicate key whose last value silently wins, and no second
+// value after the plan.
+func TestDecodeRejectsAmbiguousJSON(t *testing.T) {
+	b, err := Encode(samplePlan())
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := string(b)
+	if _, err := Decode([]byte(good + " \n")); err != nil {
+		t.Fatalf("trailing whitespace: %v", err)
+	}
+	edit := func(old, new string) string {
+		if !strings.Contains(good, old) {
+			t.Fatalf("encoded plan has no %q", old)
+		}
+		return strings.Replace(good, old, new, 1)
+	}
+	for name, doc := range map[string]string{
+		"case-folded key":            edit(`"user": "alice"`, `"USER": "mallory"`),
+		"duplicate key":              edit(`"user": "alice"`, `"user": "alice", "user": "mallory"`),
+		"case-folded nested key":     edit(`"desired": `, `"Desired": {"evil": 1}, "desired": `),
+		"duplicate nested key":       edit(`"desired": `, `"desired": {"evil": 1}, "desired": `),
+		"trailing object":            good + `{"x":1}`,
+		"trailing closing brace":     good + `}`,
+		"trailing closing bracket":   good + `]`,
+		"trailing non-JSON":          good + `x`,
+		"case-folded key in finding": edit(`"consented": false`, `"Consented": true`),
+	} {
+		if _, err := Decode([]byte(doc)); err == nil {
+			t.Errorf("%s: Decode should fail", name)
+		}
+	}
+}

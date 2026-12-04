@@ -4,14 +4,16 @@
 package planfile
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+
+	sigsjson "sigs.k8s.io/json"
 
 	"github.com/nomothetes/nomothetes/internal/canon"
 	"github.com/nomothetes/nomothetes/internal/findings"
@@ -97,10 +99,24 @@ func Encode(p *Plan) ([]byte, error) {
 
 // Decode parses plan bytes strictly and checks the schema.
 func Decode(b []byte) (*Plan, error) {
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
+	// encoding/json matches keys to fields without regard to case, lets a
+	// duplicate key overwrite the first value and, through a Decoder, ignores
+	// data after the plan, so the bytes --expect-sha256 binds could show a
+	// reviewer one plan and apply another. sigs.k8s.io/json matches
+	// case-sensitively, reports duplicates and rejects trailing data. It does
+	// not look inside json.RawMessage: whoever parses Desired decodes it strictly.
 	var p Plan
-	if err := dec.Decode(&p); err != nil {
+	strict, err := sigsjson.UnmarshalStrict(b, &p, sigsjson.DisallowDuplicateFields, sigsjson.DisallowUnknownFields)
+	if err == nil && len(strict) > 0 {
+		// One line, not errors.Join: findings sanitize newlines away, which
+		// would run the messages together.
+		msgs := make([]string, len(strict))
+		for i, e := range strict {
+			msgs[i] = e.Error()
+		}
+		err = errors.New(strings.Join(msgs, "; "))
+	}
+	if err != nil {
 		return nil, fmt.Errorf("plan: %w", err)
 	}
 	if p.Schema != Schema {
