@@ -66,10 +66,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	p := v1alpha1.NewPolicyObject(r.kind)
 	if err := r.reader.Get(ctx, req.NamespacedName, p); err != nil {
 		if apierrors.IsNotFound(err) {
+			// The operator adds no finalizer, so this is usually how a
+			// deleted policy arrives: release what is kept for it.
 			r.forgetWritten(req.NamespacedName)
+			r.drift.release(req.NamespacedName)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	// A new uid behind the name means the policy was deleted and re-created
+	// between two passes: the old one's tracker entry goes.
+	r.drift.bind(req.NamespacedName, p.GetUID())
 	if p.GetDeletionTimestamp() != nil {
 		// Garbage collection deletes or orphans the children. The operator
 		// adds no finalizer and never removes one.

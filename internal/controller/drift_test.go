@@ -8,6 +8,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/nomothetes/nomothetes/api/v1alpha1"
 )
@@ -66,6 +67,23 @@ func TestFieldManagers(t *testing.T) {
 	}
 }
 
+// Status is a subresource of the CNP and CCNP CRDs, and the Cilium operator
+// writes Valid through it: such an entry never names a drift editor. Names
+// are cleaned before they are compared, so an invisible suffix cannot pass
+// the operator off as an editor and an all-invisible name is dropped.
+func TestFieldManagersSkipsSubresourcesAndCleansFirst(t *testing.T) {
+	u := cnpObj(map[string]any{})
+	u.SetManagedFields([]metav1.ManagedFieldsEntry{
+		{Manager: "cilium-operator-generic", Subresource: "status"},
+		{Manager: v1alpha1.FieldManagerOperator + "\U0000200B"},
+		{Manager: "\U0000200B\U0000202E"},
+		{Manager: "kubectl-edit\U0000202E"},
+	})
+	if got := fieldManagers(u); !slices.Equal(got, []string{"kubectl-edit"}) {
+		t.Fatalf("fieldManagers = %q, want [kubectl-edit]", got)
+	}
+}
+
 func TestDriftTrackerWindow(t *testing.T) {
 	d := newDriftTracker(time.Hour)
 	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
@@ -102,6 +120,69 @@ func TestDriftTrackerSeedOnlyOnce(t *testing.T) {
 	if d.count("old", now) != 0 {
 		t.Fatal("a seed outside the window must be ignored")
 	}
+}
+
+// status.drift.detectedAt can lie in the future (clock skew, a hand edit).
+// seed counts it as now: the corrections age out one window after now, and
+// expiresIn stays within [0, window], even for a far-future value.
+func TestDriftTrackerSeedFromTheFuture(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for _, at := range []time.Time{now.Add(10 * time.Hour), time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)} {
+		d := newDriftTracker(time.Hour)
+		d.seed("u", 3, at, now)
+		if n := d.count("u", now); n != 3 {
+			t.Fatalf("at %s: count = %d, want 3", at, n)
+		}
+		if got := d.expiresIn("u", now); got < 0 || got > time.Hour {
+			t.Fatalf("at %s: expiresIn = %v, want within [0, 1h]", at, got)
+		}
+		if n := d.count("u", now.Add(time.Hour-time.Second)); n != 3 {
+			t.Fatalf("at %s: count just inside the window = %d, want 3", at, n)
+		}
+		if n := d.count("u", now.Add(time.Hour)); n != 0 {
+			t.Fatalf("at %s: count one window after now = %d, want 0", at, n)
+		}
+	}
+}
+
+// The tracker is keyed by uid, but a deleted policy reaches Reconcile as
+// NotFound with only its name. bind remembers which uid a name stands for, so
+// release (on NotFound) and a new uid behind the same name (deleted and
+// re-created between two passes) drop the old entry. A uid the tracker has
+// seen is still never re-seeded while it lives.
+func TestDriftTrackerReleasesByName(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	key := types.NamespacedName{Namespace: "shop", Name: "api"}
+	d := newDriftTracker(time.Hour)
+
+	d.bind(key, "u1")
+	d.add("u1", now)
+	d.seed("u1", 9, now, now)
+	if n := d.count("u1", now); n != 1 {
+		t.Fatalf("a seen uid must not be re-seeded: count = %d, want 1", n)
+	}
+
+	// Re-created under the same name: the old uid's entry goes, the new uid
+	// starts clean and can be seeded from its own status.
+	d.bind(key, "u2")
+	if _, ok := d.byUID["u1"]; ok {
+		t.Fatal("the old uid's entry must be dropped when the name names a new uid")
+	}
+	d.seed("u2", 2, now.Add(-time.Minute), now)
+	if n := d.count("u2", now); n != 2 {
+		t.Fatalf("the new uid: count = %d, want 2 (seeded)", n)
+	}
+	d.bind(key, "u2") // the same uid again changes nothing
+	if n := d.count("u2", now); n != 2 {
+		t.Fatalf("rebinding the same uid: count = %d, want 2", n)
+	}
+
+	// Deleted: nothing is left.
+	d.release(key)
+	if len(d.byUID) != 0 || len(d.uidOf) != 0 {
+		t.Fatalf("after release: byUID = %v, uidOf = %v, want both empty", d.byUID, d.uidOf)
+	}
+	d.release(key) // releasing an unknown name is harmless
 }
 
 func TestDriftTrackerSeedIsCapped(t *testing.T) {

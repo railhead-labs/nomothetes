@@ -36,15 +36,109 @@ func TestImageVersion(t *testing.T) {
 	}
 }
 
-func TestValidatorDisabledByArgs(t *testing.T) {
-	off := []corev1.Container{{Args: []string{"--config-dir=/tmp", "--validate-network-policy=false"}}}
-	offSplit := []corev1.Container{{Command: []string{"cilium-operator", "--validate-network-policy", "false"}}}
-	on := []corev1.Container{{Args: []string{"--validate-network-policy=true"}}}
-	if !validatorDisabledByArgs(off) || !validatorDisabledByArgs(offSplit) {
-		t.Fatal("=false and a separate false must disable the validator")
+// cilium-operator parses --validate-network-policy with pflag v1.0.10 (the
+// version Cilium 1.18.17, 1.19.11 and 1.20.5 require): a bool flag has
+// NoOptDefVal "true", so the bare flag is true and a separate "false" after
+// it is a positional argument, not its value; "=<v>" goes through
+// strconv.ParseBool; the last occurrence wins; "--" ends the flags; and a
+// value ParseBool rejects stops cilium-operator from starting (unknown).
+func TestValidatorFlag(t *testing.T) {
+	args := func(a ...string) []corev1.Container {
+		return []corev1.Container{{Name: "cilium-operator", Command: []string{"cilium-operator-generic"}, Args: a}}
 	}
-	if validatorDisabledByArgs(on) || validatorDisabledByArgs(nil) {
-		t.Fatal("true or absent must not disable the validator")
+	for _, tc := range []struct {
+		name string
+		cs   []corev1.Container
+		want validatorSetting
+	}{
+		{"off", []corev1.Container{{Args: []string{"--config-dir=/tmp", "--validate-network-policy=false"}}}, validatorOff},
+		// The plan read this as off. pflag sets the flag to true and leaves
+		// "false" as a positional argument (cobra then refuses to start).
+		{"offSplit", []corev1.Container{{Command: []string{"cilium-operator", "--validate-network-policy", "false"}}}, validatorOn},
+		{"on", []corev1.Container{{Args: []string{"--validate-network-policy=true"}}}, validatorOn},
+		{"no containers", nil, validatorUnset},
+		{"not passed", args("--config-dir=/tmp/cilium/config-map", "--debug=false"), validatorUnset},
+		{"=False", args("--validate-network-policy=False"), validatorOff},
+		{"=0", args("--validate-network-policy=0"), validatorOff},
+		{"=f", args("--validate-network-policy=f"), validatorOff},
+		{"bare flag", args("--validate-network-policy"), validatorOn},
+		{"last wins (off)", args("--validate-network-policy=true", "--validate-network-policy=false"), validatorOff},
+		{"last wins (on)", args("--validate-network-policy=false", "--validate-network-policy"), validatorOn},
+		{"in Command after the program", []corev1.Container{{Command: []string{"cilium-operator-generic", "--validate-network-policy=false"}}}, validatorOff},
+		{"after --", args("--", "--validate-network-policy=false"), validatorUnset},
+		{"unparseable", args("--validate-network-policy=maybe"), validatorUnknown},
+		{"padded value", args("--validate-network-policy= false"), validatorUnknown},
+		{"empty value", args("--validate-network-policy="), validatorUnknown},
+		{"unparseable before a valid one", args("--validate-network-policy=maybe", "--validate-network-policy=false"), validatorUnknown},
+		{"unparseable after a valid one", args("--validate-network-policy=false", "--validate-network-policy=no"), validatorUnknown},
+		{"unexpanded variable", args("--validate-network-policy=$(VALIDATE)"), validatorUnknown},
+		{"another flag", args("--validate-network-policy-interval=false"), validatorUnset},
+		{"only the cilium-operator container counts", []corev1.Container{
+			{Name: "sidecar", Args: []string{"--validate-network-policy=false"}},
+			{Name: "cilium-operator", Args: []string{"--config-dir=/tmp"}},
+		}, validatorUnset},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := validatorFlag(tc.cs); got != tc.want {
+				t.Fatalf("validatorFlag = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// ValidatorDisabled mirrors what cilium-operator runs with. Its flag and
+// cilium-config (its --config-dir) feed one viper instance, where a flag set
+// on the command line beats the config directory, which beats the default
+// (true). A value cilium-operator cannot parse, in either place, stops it from
+// starting, and never counts as off.
+func TestCiliumFactsValidatorPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config map[string]string // nil: no cilium-config
+		args   []string          // nil: no cilium-operator Deployment
+		off    bool
+	}{
+		{"nothing", nil, nil, false},
+		{"config false", map[string]string{"validate-network-policy": "false"}, nil, true},
+		{"config False", map[string]string{"validate-network-policy": "False"}, nil, true},
+		{"config 0, padded", map[string]string{"validate-network-policy": " 0\n"}, nil, true},
+		{"config true", map[string]string{"validate-network-policy": "true"}, nil, false},
+		{"flag false, no key", map[string]string{}, []string{"--validate-network-policy=false"}, true},
+		{"flag false, no cilium-config", nil, []string{"--validate-network-policy=false"}, true},
+		{"flag true beats config false", map[string]string{"validate-network-policy": "false"}, []string{"--validate-network-policy=true"}, false},
+		{"bare flag beats config false", map[string]string{"validate-network-policy": "false"}, []string{"--validate-network-policy"}, false},
+		{"flag false beats config true", map[string]string{"validate-network-policy": "true"}, []string{"--validate-network-policy=false"}, true},
+		{"flag not passed, config false", map[string]string{"validate-network-policy": "false"}, []string{"--config-dir=/tmp/cilium/config-map"}, true},
+		{"separate false is not the value", nil, []string{"--validate-network-policy", "false"}, false},
+		{"unparseable flag, config false", map[string]string{"validate-network-policy": "false"}, []string{"--validate-network-policy=maybe"}, false},
+		{"unparseable config, flag false", map[string]string{"validate-network-policy": "maybe"}, []string{"--validate-network-policy=false"}, false},
+		{"empty config value, flag false", map[string]string{"validate-network-policy": ""}, []string{"--validate-network-policy=false"}, false},
+		{"unparseable config alone", map[string]string{"validate-network-policy": "off"}, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := fake.NewClientBuilder().WithScheme(factsScheme(t))
+			if tc.config != nil {
+				b = b.WithObjects(&corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Name: CiliumConfigName, Namespace: "kube-system"},
+					Data:       tc.config,
+				})
+			}
+			if tc.args != nil {
+				b = b.WithObjects(&appsv1.Deployment{
+					ObjectMeta: metav1.ObjectMeta{Name: CiliumOperatorDeployment, Namespace: "kube-system"},
+					Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{
+						{Name: "cilium-operator", Command: []string{"cilium-operator-generic"}, Args: tc.args},
+					}}}},
+				})
+			}
+			f, err := NewCiliumFacts(b.Build(), "kube-system", 0).Facts(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.ValidatorDisabled != tc.off {
+				t.Fatalf("ValidatorDisabled = %v, want %v", f.ValidatorDisabled, tc.off)
+			}
+		})
 	}
 }
 
@@ -269,6 +363,81 @@ func TestCiliumFactsConfigReadFailures(t *testing.T) {
 				if got := f.Cilium.Config.ShadowSafe(); got != s.safe {
 					t.Fatalf("step %d (%s): ShadowSafe = %v, want %v", i, s.at, got, s.safe)
 				}
+			}
+		})
+	}
+}
+
+// A read that fails because the caller's own context ended (cancelled, or
+// its deadline passed) says nothing about the cluster. Facts must not cache
+// that error for the ttl, and readConfig must not count it toward
+// ciliumConfigGrace: otherwise one impatient caller could make cilium-config
+// unreadable and delete every candidate. A timeout from the client itself,
+// while the caller's context is live, is still a transient failure.
+func TestCiliumFactsCallerCancellation(t *testing.T) {
+	var clientTimeout bool
+	cl := fake.NewClientBuilder().WithScheme(factsScheme(t)).WithObjects(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: CiliumConfigName, Namespace: "kube-system"},
+		Data:       map[string]string{"enable-non-default-deny-policies": "true"},
+	}).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := ctx.Err(); err != nil {
+				return err // as a real client does once the context ends
+			}
+			if key.Name == CiliumConfigName && clientTimeout {
+				return context.DeadlineExceeded // the client's own timeout
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}).Build()
+	start := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancel2 := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel2()
+
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+	}{{"cancelled", cancelled}, {"deadline passed", expired}} {
+		t.Run(tc.name, func(t *testing.T) {
+			clientTimeout = false
+			src := NewCiliumFacts(cl, "kube-system", 15*time.Second)
+			at := func(d time.Duration) { src.now = func() time.Time { return start.Add(d) } }
+
+			// The caller's context ends before anything was read.
+			at(0)
+			if _, err := src.Facts(tc.ctx); err == nil {
+				t.Fatal("a read with an ended context must fail")
+			}
+			// Not cached: a live caller within the ttl reads again.
+			at(time.Second)
+			f, err := src.Facts(context.Background())
+			if err != nil || !f.Cilium.Config.ShadowSafe() {
+				t.Fatalf("live read within the ttl: err = %v, ShadowSafe = %v; the cancellation was cached", err, f.Cilium.Config.ShadowSafe())
+			}
+
+			// Not counted: after more than the grace of cancelled reads, the
+			// first real failure starts the clock.
+			at(20 * time.Second)
+			if _, err := src.Facts(tc.ctx); err == nil {
+				t.Fatal("a read with an ended context must fail")
+			}
+			at(20*time.Second + ciliumConfigGrace + time.Second)
+			if _, err := src.Facts(tc.ctx); err == nil || errors.Is(err, errCiliumConfigUnreadable) {
+				t.Fatalf("cancelled read after the grace: err = %v, want an unmarked error", err)
+			}
+			clientTimeout = true
+			at(40*time.Second + ciliumConfigGrace)
+			f, err = src.Facts(context.Background())
+			if err == nil || errors.Is(err, errCiliumConfigUnreadable) || !f.Cilium.Config.ShadowSafe() {
+				t.Fatalf("first real failure: err = %v, ShadowSafe = %v; cancelled reads were counted toward the grace", err, f.Cilium.Config.ShadowSafe())
+			}
+
+			// The client's own timeout, with a live caller, still counts.
+			at(40*time.Second + 2*ciliumConfigGrace + time.Second)
+			if _, err := src.Facts(context.Background()); !errors.Is(err, errCiliumConfigUnreadable) {
+				t.Fatalf("client timeouts for more than the grace: err = %v, want unreadable", err)
 			}
 		})
 	}

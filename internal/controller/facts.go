@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,9 +34,11 @@ const (
 type Facts struct {
 	// Cilium has the same shape as the nomothetes-info "cilium" object.
 	Cilium nomoinfo.Cilium
-	// ValidatorDisabled is true when cilium-operator does not write Valid:
-	// its Deployment passes --validate-network-policy=false, or cilium-config
-	// sets validate-network-policy to false.
+	// ValidatorDisabled is true when cilium-operator runs with its policy
+	// validator off, so it does not write Valid: its Deployment sets
+	// --validate-network-policy to false, or does not set the flag and
+	// cilium-config sets validate-network-policy to false. A value
+	// cilium-operator cannot parse never counts as off.
 	ValidatorDisabled bool
 }
 
@@ -83,9 +86,11 @@ type CiliumFacts struct {
 	err    error
 	at     time.Time
 	// config is the last cilium-config read (zero when none was, or it did
-	// not exist), and configFailingSince is when reads of it began to fail
-	// (zero after a successful read). Both outlive the ttl cache.
+	// not exist), configValidator its validate-network-policy setting, and
+	// configFailingSince is when reads of it began to fail (zero after a
+	// successful read). All three outlive the ttl cache.
 	config             nomoinfo.CiliumConfig
+	configValidator    validatorSetting
 	configFailingSince time.Time
 }
 
@@ -104,6 +109,13 @@ func (c *CiliumFacts) Facts(ctx context.Context) (Facts, error) {
 		return c.cached, c.err
 	}
 	f, err := c.read(ctx, now)
+	if err != nil && ctx.Err() != nil {
+		// The caller's context ended (cancelled, or its deadline passed):
+		// the error says nothing about the cluster, so it is not cached for
+		// the next caller (and readConfig did not count it toward
+		// ciliumConfigGrace).
+		return f, err
+	}
 	c.cached, c.err, c.at = f, err, now
 	return f, err
 }
@@ -119,14 +131,11 @@ func (c *CiliumFacts) read(ctx context.Context, now time.Time) (Facts, error) {
 		return err == nil
 	}
 
-	cfg, err := c.readConfig(ctx, now)
+	cfg, cfgValidator, err := c.readConfig(ctx, now)
 	if err != nil {
 		errs = append(errs, err)
 	}
 	f.Cilium.Config = cfg
-	if v, known := nomoinfo.ParseBool(cfg.ValidateNetworkPolicy); known && !v {
-		f.ValidatorDisabled = true
-	}
 
 	ds := &appsv1.DaemonSet{}
 	if get(CiliumAgentDaemonSet, ds) {
@@ -134,9 +143,11 @@ func (c *CiliumFacts) read(ctx context.Context, now time.Time) (Facts, error) {
 	}
 
 	dep := &appsv1.Deployment{}
-	if get(CiliumOperatorDeployment, dep) && validatorDisabledByArgs(dep.Spec.Template.Spec.Containers) {
-		f.ValidatorDisabled = true
+	flagValidator := validatorUnset
+	if get(CiliumOperatorDeployment, dep) {
+		flagValidator = validatorFlag(dep.Spec.Template.Spec.Containers)
 	}
+	f.ValidatorDisabled = validatorDisabled(flagValidator, cfgValidator)
 
 	lease := &coordinationv1.Lease{}
 	if get(CiliumOperatorLease, lease) {
@@ -155,30 +166,38 @@ func (c *CiliumFacts) read(ctx context.Context, now time.Time) (Facts, error) {
 // keeps the candidates. A recreated candidate restarts candidateSince and
 // every evidence window, and the Cilium agents pick up a cilium-config change
 // only when they restart, so a short failure is no reason to delete one.
-func (c *CiliumFacts) readConfig(ctx context.Context, now time.Time) (nomoinfo.CiliumConfig, error) {
+// The second result is the validate-network-policy setting of the value
+// returned.
+func (c *CiliumFacts) readConfig(ctx context.Context, now time.Time) (nomoinfo.CiliumConfig, validatorSetting, error) {
 	cm := &corev1.ConfigMap{}
 	err := c.reader.Get(ctx, types.NamespacedName{Namespace: c.namespace, Name: CiliumConfigName}, cm)
 	switch {
 	case err == nil:
-		c.config = configFrom(cm.Data)
+		c.config, c.configValidator = configFrom(cm.Data), validatorConfig(cm.Data)
 	case apierrors.IsNotFound(err):
-		c.config = nomoinfo.CiliumConfig{}
+		c.config, c.configValidator = nomoinfo.CiliumConfig{}, validatorUnset
+	case ctx.Err() != nil:
+		// The caller's context ended, which says nothing about cilium-config:
+		// keep the last value and leave the failure clock alone. A timeout
+		// of the client itself, while the caller's context is live, is a
+		// transient failure (below).
+		return c.config, c.configValidator, fmt.Errorf("reading %s: %w", CiliumConfigName, err)
 	default:
 		if c.configFailingSince.IsZero() {
 			c.configFailingSince = now
 		}
 		failing := now.Sub(c.configFailingSince)
 		if apierrors.IsForbidden(err) {
-			return nomoinfo.CiliumConfig{}, fmt.Errorf("%w: %w", errCiliumConfigUnreadable, err)
+			return nomoinfo.CiliumConfig{}, validatorUnset, fmt.Errorf("%w: %w", errCiliumConfigUnreadable, err)
 		}
 		if failing > ciliumConfigGrace {
-			return nomoinfo.CiliumConfig{}, fmt.Errorf("%w: reads have failed for %s: %w", errCiliumConfigUnreadable, failing.Round(time.Second), err)
+			return nomoinfo.CiliumConfig{}, validatorUnset, fmt.Errorf("%w: reads have failed for %s: %w", errCiliumConfigUnreadable, failing.Round(time.Second), err)
 		}
-		return c.config, fmt.Errorf("reading %s (failing for %s; the last value read is kept until reads have failed for more than %s): %w",
+		return c.config, c.configValidator, fmt.Errorf("reading %s (failing for %s; the last value read is kept until reads have failed for more than %s): %w",
 			CiliumConfigName, failing.Round(time.Second), ciliumConfigGrace, err)
 	}
 	c.configFailingSince = time.Time{}
-	return c.config, nil
+	return c.config, c.configValidator, nil
 }
 
 // configFrom copies the cilium-config keys the operator reads.
@@ -230,21 +249,121 @@ func agentVersion(cs []corev1.Container) string {
 	return "unknown"
 }
 
-// validatorDisabledByArgs reports whether any container passes
-// --validate-network-policy=false (or "--validate-network-policy false").
-func validatorDisabledByArgs(cs []corev1.Container) bool {
-	for _, c := range cs {
-		args := append(append([]string(nil), c.Command...), c.Args...)
-		for i, a := range args {
-			switch {
-			case a == "--validate-network-policy=false":
-				return true
-			case a == "--validate-network-policy" && i+1 < len(args) && args[i+1] == "false":
-				return true
+// validatorSetting is what one source sets cilium-operator's
+// validate-network-policy to.
+type validatorSetting int
+
+const (
+	// validatorUnset: the source does not set it; the next one decides.
+	validatorUnset validatorSetting = iota
+	validatorOn
+	validatorOff
+	// validatorUnknown: a value cilium-operator cannot parse. It then
+	// refuses to start (cobra returns pflag's parse error, and
+	// validateConfigMap rejects a cilium-config value), so it is never off.
+	validatorUnknown
+)
+
+func settingOf(v bool) validatorSetting {
+	if v {
+		return validatorOn
+	}
+	return validatorOff
+}
+
+// validatorDisabled reports whether cilium-operator runs with its policy
+// validator off. In Cilium 1.18 to 1.20 the flag is a hive cell config
+// (default true) bound to one viper instance, together with the cilium-config
+// keys cilium-operator reads from its --config-dir. Viper takes a flag set on
+// the command line before the config directory, and the config directory
+// before the default. An unparseable value in either place stops
+// cilium-operator from starting: not off.
+func validatorDisabled(flag, config validatorSetting) bool {
+	switch {
+	case flag == validatorUnknown || config == validatorUnknown:
+		return false
+	case flag != validatorUnset:
+		return flag == validatorOff
+	default:
+		return config == validatorOff
+	}
+}
+
+// validatorConfig reads validate-network-policy from cilium-config data.
+// cilium-operator reads each key of its config directory trimmed and checks a
+// bool with cast.ToBoolE, which is strconv.ParseBool: nomoinfo.ParseBool. A
+// key that is present but empty does not parse either.
+func validatorConfig(data map[string]string) validatorSetting {
+	raw, ok := data["validate-network-policy"]
+	if !ok {
+		return validatorUnset
+	}
+	v, known := nomoinfo.ParseBool(raw)
+	if !known {
+		return validatorUnknown
+	}
+	return settingOf(v)
+}
+
+// validatorFlagName is the cilium-operator flag that switches the validator.
+const validatorFlagName = "--validate-network-policy"
+
+// validatorFlag reads --validate-network-policy from the cilium-operator
+// container (the container of that name, as in the Cilium chart, or else the
+// first one) as pflag v1.0.10 parses a bool flag for cilium-operator:
+//   - the bare flag is true (NoOptDefVal "true"); a separate "false" after it
+//     is a positional argument, not its value;
+//   - "=<v>" sets strconv.ParseBool(v), untrimmed;
+//   - the last occurrence wins, and "--" ends the flags;
+//   - a value ParseBool rejects stops the parse, and cilium-operator does not
+//     start (validatorUnknown).
+//
+// Other flags are not modelled, so a flag that takes the next argument as its
+// value is not either.
+func validatorFlag(cs []corev1.Container) validatorSetting {
+	c := operatorContainer(cs)
+	if c == nil {
+		return validatorUnset
+	}
+	// pflag parses argv[1:]. With Command set, argv[0] is Command[0];
+	// without, it is the image's entrypoint and Args follow it.
+	args := c.Args
+	if len(c.Command) > 0 {
+		args = append(append([]string(nil), c.Command[1:]...), c.Args...)
+	}
+	s := validatorUnset
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		rest, ok := strings.CutPrefix(a, validatorFlagName)
+		switch {
+		case !ok:
+		case rest == "":
+			s = validatorOn
+		case rest[0] == '=':
+			v, err := strconv.ParseBool(rest[1:])
+			if err != nil {
+				return validatorUnknown
 			}
+			s = settingOf(v)
 		}
 	}
-	return false
+	return s
+}
+
+// operatorContainer returns the container named cilium-operator, or the
+// first container when none has that name.
+func operatorContainer(cs []corev1.Container) *corev1.Container {
+	for i := range cs {
+		if cs[i].Name == "cilium-operator" {
+			return &cs[i]
+		}
+	}
+	if len(cs) > 0 {
+		return &cs[0]
+	}
+	return nil
 }
 
 // leaseHeld reports whether a Lease has a holder whose renewal has not expired.

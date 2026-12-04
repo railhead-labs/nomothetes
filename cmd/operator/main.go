@@ -2,12 +2,14 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/config"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
@@ -33,15 +35,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	zapOpts := zap.Options{}
 	zapOpts.BindFlags(fs)
+	// controller-runtime registers --kubeconfig only on flag.CommandLine;
+	// on this FlagSet it binds the same variable ctrl.GetConfig reads.
+	config.RegisterFlags(fs)
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0 // -h or --help: the usage is printed, as with ExitOnError
+		}
 		return 2
 	}
 	if *showVersion {
 		fmt.Fprintln(stdout, "nomothetes-operator", version.Get())
 		return 0
 	}
-	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts), zap.WriteTo(stderr)))
-	logger := ctrl.Log.WithName("setup")
+	// controller-runtime keeps only the first logger set in a process
+	// (pkg/log/deleg.go), so the setup logger comes from this run's own value,
+	// not from ctrl.Log.
+	runLog := zap.New(zap.UseFlagOptions(&zapOpts), zap.WriteTo(stderr))
+	ctrl.SetLogger(runLog)
+	logger := runLog.WithName("setup")
 
 	cfg, err := opconfig.Load(*configPath)
 	if err != nil {

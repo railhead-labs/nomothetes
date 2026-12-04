@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -104,5 +105,52 @@ func TestKindCheckerCachesAnswers(t *testing.T) {
 	}
 	if *calls != 2*len(childVerbs) {
 		t.Fatalf("access reviews after the ttl = %d", *calls)
+	}
+}
+
+// Access reviews are cached per namespace, and namespaces come and go: an
+// expired entry is dropped, not kept for the life of the process. Without a
+// ttl nothing is kept at all.
+func TestKindCheckerDropsExpiredEntries(t *testing.T) {
+	ctx := context.Background()
+	disc, c, _ := fakeKinds(t)
+	k := NewKindChecker(disc, c, opconfig.Default(), time.Minute)
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	k.now = func() time.Time { return now }
+	keys := func() []string {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		out := make([]string, 0, len(k.cache))
+		for key := range k.cache {
+			out = append(out, key)
+		}
+		slices.Sort(out)
+		return out
+	}
+	for _, ns := range []string{"gone-1", "gone-2"} {
+		if reason, _, err := k.Check(ctx, kinds.CiliumNetworkPolicy, ns); reason != "" || err != nil {
+			t.Fatalf("Check(%s) = %q %v", ns, reason, err)
+		}
+	}
+	if got := keys(); len(got) != 3 {
+		t.Fatalf("cache = %v, want served plus two namespaces", got)
+	}
+	now = now.Add(2 * time.Minute)
+	if reason, _, err := k.Check(ctx, kinds.CiliumNetworkPolicy, "shop"); reason != "" || err != nil {
+		t.Fatalf("Check(shop) = %q %v", reason, err)
+	}
+	want := []string{"allowed|cilium.io/v2|CiliumNetworkPolicy|shop", "served|cilium.io/v2|CiliumNetworkPolicy"}
+	if got := keys(); !slices.Equal(got, want) {
+		t.Fatalf("cache after the ttl = %v, want %v", got, want)
+	}
+
+	for _, ttl := range []time.Duration{0, -1} {
+		k := NewKindChecker(disc, c, opconfig.Default(), ttl)
+		if _, _, err := k.Check(ctx, kinds.CiliumNetworkPolicy, "shop"); err != nil {
+			t.Fatal(err)
+		}
+		if len(k.cache) != 0 {
+			t.Fatalf("ttl %v: cache = %v, want nothing kept", ttl, k.cache)
+		}
 	}
 }

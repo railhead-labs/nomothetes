@@ -91,7 +91,17 @@ func (k *KindChecker) cached(key string, fn func() (bool, string, error)) (bool,
 	if err != nil {
 		return false, "", err
 	}
+	if k.ttl <= 0 {
+		return v, msg, nil // never read back, so not kept
+	}
 	k.mu.Lock()
+	// Access reviews are keyed by namespace: drop expired entries, so those
+	// of namespaces that are gone do not pile up.
+	for old, e := range k.cache {
+		if now.Sub(e.at) >= k.ttl {
+			delete(k.cache, old)
+		}
+	}
 	k.cache[key] = kindEntry{ok: v, at: now, msg: msg}
 	k.mu.Unlock()
 	return v, msg, nil
