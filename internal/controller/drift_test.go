@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -100,5 +101,16 @@ func TestDriftTrackerSeedOnlyOnce(t *testing.T) {
 	d.seed("old", 5, now.Add(-2*time.Hour), now)
 	if d.count("old", now) != 0 {
 		t.Fatal("a seed outside the window must be ignored")
+	}
+}
+
+func TestDriftTrackerSeedIsCapped(t *testing.T) {
+	d := newDriftTracker(time.Hour)
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	// status.drift.corrections1h has no maximum; a huge value must not
+	// make seed allocate one entry per correction.
+	d.seed("big", math.MaxInt32, now.Add(-time.Minute), now)
+	if n := d.count("big", now); n != maxSeedCorrections {
+		t.Fatalf("count = %d, want %d", n, maxSeedCorrections)
 	}
 }

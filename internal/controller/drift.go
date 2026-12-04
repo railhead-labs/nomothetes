@@ -15,6 +15,12 @@ import (
 // DriftWindow is the sliding window for DriftFight (design §3).
 const DriftWindow = time.Hour
 
+// maxSeedCorrections caps how many corrections seed restores. The seed value
+// comes from status, which has no maximum, and only a count of at least
+// DriftFightCorrections matters, so the cap keeps a bad status from making
+// the operator allocate without limit.
+const maxSeedCorrections = 1000
+
 // content returns the parts of a child the operator owns after creation:
 // spec and specs. Child metadata is never touched after creation, except
 // for adoption.
@@ -103,7 +109,8 @@ func (d *driftTracker) add(uid types.UID, now time.Time) {
 }
 
 // seed records n corrections at "at" for an owner the tracker has not seen,
-// when at is inside the window. It restores DriftFight after a restart.
+// when at is inside the window, at most maxSeedCorrections of them. It
+// restores DriftFight after a restart.
 func (d *driftTracker) seed(uid types.UID, n int, at, now time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -114,6 +121,7 @@ func (d *driftTracker) seed(uid types.UID, n int, at, now time.Time) {
 	if n <= 0 || now.Sub(at) >= d.window {
 		return
 	}
+	n = min(n, maxSeedCorrections)
 	for range n {
 		d.byUID[uid] = append(d.byUID[uid], at)
 	}
