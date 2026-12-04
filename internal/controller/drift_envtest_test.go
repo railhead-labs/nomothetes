@@ -137,6 +137,13 @@ func TestSuspendStopsWrites(t *testing.T) {
 		m.Spec.Resource = raw(t, embedded("CiliumNetworkPolicy", "api", cnpSpec("api-v2")))
 	})
 	waitCondition(t, ns, "api", v1alpha1.ConditionReady, metav1.ConditionFalse, v1alpha1.ReasonSuspended)
+	// api-v2 is held back while suspended. A write would land within a pass
+	// or two, so look throughout a second.
+	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if app := selectorApp(mustGetCilium(t, ns, "api")); app != "api" {
+			t.Fatalf("a suspended MP must not write its new content, app = %q", app)
+		}
+	}
 	editCNPSpec(t, ns, "api", cnpSpec("hand-edited"))
 	time.Sleep(time.Second)
 	if app := selectorApp(mustGetCilium(t, ns, "api")); app != "hand-edited" {

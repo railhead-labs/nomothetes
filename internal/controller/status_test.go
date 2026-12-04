@@ -48,6 +48,17 @@ func TestReadyPrecedence(t *testing.T) {
 			o.guard = nomoinfo.GuardUnguarded
 			o.accepted = condUnknown(v1alpha1.ReasonNotValidated, "x")
 		}, metav1.ConditionTrue, v1alpha1.ReasonUnguarded},
+		// The early exits of reconcile (design §3 steps 1 and 2) decide no
+		// Applied, Accepted or Drifted: those conditions stay nil.
+		{"suspended early exit", func(o *outcome) {
+			*o = outcome{guard: nomoinfo.GuardGuarded, suspended: true}
+		}, metav1.ConditionFalse, v1alpha1.ReasonSuspended},
+		{"suspended early exit while unguarded", func(o *outcome) {
+			*o = outcome{guard: nomoinfo.GuardUnguarded, suspended: true}
+		}, metav1.ConditionFalse, v1alpha1.ReasonSuspended},
+		{"guard blocked early exit", func(o *outcome) {
+			*o = outcome{guard: nomoinfo.GuardMissing, guardMessage: "binding nomothetes-children-guard is missing"}
+		}, metav1.ConditionFalse, v1alpha1.ReasonGuardMissing},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -58,6 +69,11 @@ func TestReadyPrecedence(t *testing.T) {
 				t.Fatalf("ready = %s %s (%s), want %s %s", got.Status, got.Reason, got.Message, c.status, c.reason)
 			}
 		})
+	}
+	// The GuardMissing message is the guard's own.
+	blocked := outcome{guard: nomoinfo.GuardMissing, guardMessage: "binding nomothetes-children-guard is missing"}
+	if got := ready(&blocked); got.Message != blocked.guardMessage {
+		t.Fatalf("GuardMissing message = %q, want %q", got.Message, blocked.guardMessage)
 	}
 }
 

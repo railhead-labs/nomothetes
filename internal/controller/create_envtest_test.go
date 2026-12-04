@@ -350,6 +350,10 @@ func TestShadowUnsafeWhileBlocked(t *testing.T) {
 			ns := tc.ns
 			if ns == "" {
 				ns = newNamespace(t)
+			} else {
+				// A fixed name in a shared namespace: remove it, so the
+				// suite can run again in the same process.
+				t.Cleanup(func() { removeMP(t, ns, tc.policy) })
 			}
 			createMP(t, ns, tc.policy, cnpSpec("api"), cnpSpec("api-v2"), tc.create)
 			mp := waitCondition(t, ns, tc.policy, v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)

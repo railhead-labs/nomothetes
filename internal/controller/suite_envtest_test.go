@@ -488,6 +488,41 @@ func waitGone(t *testing.T, ns, name string) {
 	})
 }
 
+// removeMP deletes an MP and then every CNP carrying its owner label (envtest
+// runs no garbage collector), and waits until all are gone. Tests that use a
+// fixed name in a shared namespace (kube-system) call it from t.Cleanup, so
+// the suite can run again in the same process (go test -count=2). The MP goes
+// first, so the operator cannot recreate a child after it was deleted.
+func removeMP(t *testing.T, ns, name string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := k8s.Delete(ctx, &v1alpha1.ManagedPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}); err != nil && !isNotFound(err) {
+		t.Fatalf("delete MP %s/%s: %v", ns, name, err)
+	}
+	eventually(t, waitShort, func() error {
+		if err := k8s.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &v1alpha1.ManagedPolicy{}); !isNotFound(err) {
+			return fmt.Errorf("MP %s/%s still exists (err=%v)", ns, name, err)
+		}
+		return nil
+	})
+	owner := ns + "." + name
+	for _, child := range listOwned(t, ns, owner) {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(ciliumKinds[0])
+		u.SetNamespace(ns)
+		u.SetName(child)
+		if err := k8s.Delete(ctx, u); err != nil && !isNotFound(err) {
+			t.Fatalf("delete CNP %s/%s: %v", ns, child, err)
+		}
+	}
+	eventually(t, waitShort, func() error {
+		if left := listOwned(t, ns, owner); len(left) > 0 {
+			return fmt.Errorf("children of %s/%s still exist: %v", ns, name, left)
+		}
+		return nil
+	})
+}
+
 // touch changes an annotation so the MP reconciles without a generation change.
 func touch(t *testing.T, ns, name string) {
 	t.Helper()

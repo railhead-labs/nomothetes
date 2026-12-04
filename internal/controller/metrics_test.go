@@ -11,6 +11,8 @@ func TestMetricsAreRegistered(t *testing.T) {
 	childWrites.WithLabelValues("CiliumNetworkPolicy", "Primary", "create").Inc()
 	driftCorrections.WithLabelValues("CiliumNetworkPolicy").Inc()
 	probeResults.WithLabelValues("valid").Inc()
+	// A failed assertion must not leave the global gauge at 1 for later tests.
+	t.Cleanup(func() { guardBlocked.Set(0) })
 	guardBlocked.Set(1)
 	if got := testutil.ToFloat64(guardBlocked); got != 1 {
 		t.Fatalf("guardBlocked = %v", got)
@@ -33,5 +35,4 @@ func TestMetricsAreRegistered(t *testing.T) {
 			t.Errorf("metric %s is not registered", name)
 		}
 	}
-	guardBlocked.Set(0)
 }

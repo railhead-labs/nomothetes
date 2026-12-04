@@ -99,13 +99,19 @@ func TestAdoptionRefusesAnotherController(t *testing.T) {
 	ns := newNamespace(t)
 	other := createMP(t, ns, "other", cnpSpec("other"), nil)
 	u := createCNP(t, ns, "api", cnpSpec("api"), map[string]string{v1alpha1.LabelAdoptable: ns + ".api"})
-	u.SetOwnerReferences([]metav1.OwnerReference{{
-		APIVersion: v1alpha1.GroupVersion.String(), Kind: v1alpha1.KindManagedPolicy,
-		Name: other.Name, UID: other.UID, Controller: ptr.To(true),
-	}})
-	if err := k8s.Update(context.Background(), u); err != nil {
-		t.Fatal(err)
-	}
+	// The fake validator writes status meanwhile: re-read and retry on a
+	// conflict.
+	eventually(t, waitShort, func() error {
+		live, err := getCilium(ns, "api")
+		if err != nil {
+			return err
+		}
+		live.SetOwnerReferences([]metav1.OwnerReference{{
+			APIVersion: v1alpha1.GroupVersion.String(), Kind: v1alpha1.KindManagedPolicy,
+			Name: other.Name, UID: other.UID, Controller: ptr.To(true),
+		}})
+		return k8s.Update(context.Background(), live)
+	})
 	createMP(t, ns, "api", cnpSpec("api"), nil, func(m *v1alpha1.ManagedPolicy) {
 		m.Annotations = map[string]string{v1alpha1.AnnotationAdopt: adoptAnnotation(t, ns, "api", u.GetUID())}
 	})
@@ -115,15 +121,26 @@ func TestAdoptionRefusesAnotherController(t *testing.T) {
 	}
 }
 
+// checkStrictRejection fails the test unless the Applied message comes from
+// the API server's Strict rejection of the dry run. Without
+// fieldValidation=Strict the default (Warn) also gives ApplyFailed naming the
+// field, through checkResult's "API server warning:" path, so naming the
+// field alone does not show that Strict was sent.
+func checkStrictRejection(t *testing.T, mp *v1alpha1.ManagedPolicy) {
+	t.Helper()
+	msg := condition(mp, v1alpha1.ConditionApplied).Message
+	if !strings.Contains(msg, `strict decoding error: unknown field "spec.bogus"`) || strings.Contains(msg, "API server warning") {
+		t.Fatalf("message must be the Strict rejection naming the field, not a warning: %q", msg)
+	}
+}
+
 func TestStrictRejectsAnUnknownFieldOnCreate(t *testing.T) {
 	ns := newNamespace(t)
 	spec := cnpSpec("api")
 	spec["bogus"] = true
 	createMP(t, ns, "api", spec, nil)
 	mp := waitCondition(t, ns, "api", v1alpha1.ConditionApplied, metav1.ConditionFalse, v1alpha1.ReasonApplyFailed)
-	if msg := condition(mp, v1alpha1.ConditionApplied).Message; !strings.Contains(msg, "bogus") {
-		t.Fatalf("message must name the field: %q", msg)
-	}
+	checkStrictRejection(t, mp)
 	if _, err := getCilium(ns, "api"); !isNotFound(err) {
 		t.Fatal("nothing may be created")
 	}
@@ -135,7 +152,8 @@ func TestStrictRejectsAnUnknownFieldOnUpdate(t *testing.T) {
 	spec := cnpSpec("api-v2")
 	spec["bogus"] = true
 	setResource(t, ns, spec)
-	waitCondition(t, ns, "api", v1alpha1.ConditionApplied, metav1.ConditionFalse, v1alpha1.ReasonApplyFailed)
+	mp := waitCondition(t, ns, "api", v1alpha1.ConditionApplied, metav1.ConditionFalse, v1alpha1.ReasonApplyFailed)
+	checkStrictRejection(t, mp)
 	if after := mustGetCilium(t, ns, "api"); after.GetGeneration() != before.GetGeneration() {
 		t.Fatal("a rejected update must not touch the child")
 	}
@@ -187,6 +205,7 @@ func TestAPIWarningIsApplyFailed(t *testing.T) {
 
 func TestProtectedNamespaceNeedsTheOverride(t *testing.T) {
 	ns := "kube-system"
+	t.Cleanup(func() { removeMP(t, ns, "prot") }) // a fixed name in a shared namespace
 	createMP(t, ns, "prot", cnpSpec("prot"), nil)
 	waitCondition(t, ns, "prot", v1alpha1.ConditionApplied, metav1.ConditionFalse, v1alpha1.ReasonProtectedNamespace)
 	if _, err := getCilium(ns, "prot"); !isNotFound(err) {

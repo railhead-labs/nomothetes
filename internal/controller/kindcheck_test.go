@@ -78,6 +78,52 @@ func TestKindCheckerFamilyDisabled(t *testing.T) {
 	}
 }
 
+// Each access review must ask about the exact resource and scope the operator
+// writes: Namespace, Group, Version, Resource and Verb, with Namespace ""
+// for a cluster-scoped kind.
+func TestKindCheckerReviewAttributes(t *testing.T) {
+	disc := &discoveryfake.FakeDiscovery{Fake: &clienttesting.Fake{Resources: []*metav1.APIResourceList{{
+		GroupVersion: "cilium.io/v2",
+		APIResources: []metav1.APIResource{
+			{Name: "ciliumnetworkpolicies", Kind: "CiliumNetworkPolicy", Namespaced: true},
+			{Name: "ciliumclusterwidenetworkpolicies", Kind: "CiliumClusterwideNetworkPolicy"},
+		},
+	}}}}
+	var got []authorizationv1.ResourceAttributes
+	c := fake.NewClientBuilder().WithScheme(factsScheme(t)).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+			r := obj.(*authorizationv1.SelfSubjectAccessReview)
+			got = append(got, *r.Spec.ResourceAttributes)
+			r.Status.Allowed = true
+			return nil
+		},
+	}).Build()
+	cfg := opconfig.Default()
+	cfg.Kinds.CiliumClusterwide = true
+	for _, tc := range []struct {
+		kind      kinds.Kind
+		namespace string
+		resource  string
+	}{
+		{kinds.CiliumNetworkPolicy, "shop", "ciliumnetworkpolicies"},
+		{kinds.CiliumClusterwideNetworkPolicy, "", "ciliumclusterwidenetworkpolicies"},
+	} {
+		got = nil
+		if reason, msg, err := NewKindChecker(disc, c, cfg, 0).Check(context.Background(), tc.kind, tc.namespace); reason != "" || err != nil {
+			t.Fatalf("%s: Check = %q %q %v", tc.kind.Kind, reason, msg, err)
+		}
+		var want []authorizationv1.ResourceAttributes
+		for _, verb := range childVerbs {
+			want = append(want, authorizationv1.ResourceAttributes{
+				Namespace: tc.namespace, Verb: verb, Group: "cilium.io", Version: "v2", Resource: tc.resource,
+			})
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: access reviews = %+v, want %+v", tc.kind.Kind, got, want)
+		}
+	}
+}
+
 func TestKindCheckerDeniedVerb(t *testing.T) {
 	disc, c, _ := fakeKinds(t, "delete")
 	reason, msg, _ := NewKindChecker(disc, c, opconfig.Default(), 0).Check(context.Background(), kinds.CiliumNetworkPolicy, "shop")
