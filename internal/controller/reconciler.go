@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -52,6 +53,9 @@ type Reconciler struct {
 
 	mu         sync.Mutex
 	probeRetry map[string]time.Time // owner uid + "/" + rendered hash -> earliest next probe
+	// written: policy key -> owner uid + "/" + rendered hash of the primary
+	// content this process last wrote itself (create or PUT). Lost on restart.
+	written map[types.NamespacedName]string
 }
 
 // Reconcile implements reconcile.Reconciler.
@@ -60,6 +64,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// the DriftFight count depend on the status this loop wrote last time.
 	p := v1alpha1.NewPolicyObject(r.kind)
 	if err := r.reader.Get(ctx, req.NamespacedName, p); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.forgetWritten(req.NamespacedName)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if p.GetDeletionTimestamp() != nil {
@@ -141,6 +148,14 @@ func (r *Reconciler) reconcile(ctx context.Context, p v1alpha1.PolicyObject, now
 	if err != nil {
 		if render.IsInvalidSpec(err) {
 			o.applied = o.fail(condFalse(v1alpha1.ReasonInvalidSpec, err.Error()))
+			// This exit ends every pass until the spec changes, so it does
+			// not reach cleanup. An unsafe candidate would enforce (design
+			// §16.3 item 8): delete it here.
+			if !facts.Cilium.Config.ShadowSafe() {
+				if err := r.deleteCandidates(ctx, p); err != nil {
+					return nil, 0, err
+				}
+			}
 			return o, 0, nil
 		}
 		return nil, 0, err
@@ -161,6 +176,13 @@ func (r *Reconciler) reconcile(ctx context.Context, p v1alpha1.PolicyObject, now
 	dec := r.protected(p, res, r.cfg)
 	if dec.Protected && !dec.Allowed {
 		o.applied = o.fail(condFalse(v1alpha1.ReasonProtectedNamespace, dec.Message))
+		// As for InvalidSpec: no cleanup follows, so an unsafe candidate
+		// goes here (design §16.3 item 8).
+		if !facts.Cilium.Config.ShadowSafe() {
+			if err := r.deleteCandidates(ctx, p); err != nil {
+				return nil, 0, err
+			}
+		}
 		return o, 0, nil
 	}
 	if dec.Protected {

@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/nomothetes/nomothetes/api/v1alpha1"
@@ -110,6 +111,9 @@ func (r *Reconciler) writeChild(ctx context.Context, p v1alpha1.PolicyObject, ch
 			return co, nil
 		default:
 			childWrites.WithLabelValues(want.GetKind(), string(ch.Role), "create").Inc()
+			if ch.Role == v1alpha1.RolePrimary {
+				r.markWritten(p, ch.RenderedHash)
+			}
 			co.status.AppliedAt = &metav1.Time{Time: now}
 			r.verdict(co, created, ch, facts, now, true)
 			return co, nil
@@ -138,8 +142,13 @@ func (r *Reconciler) writeChild(ctx context.Context, p v1alpha1.PolicyObject, ch
 	// (pending, timed out or rejected). Without it, a hand edit of a primary
 	// that was never validated (validator off) would look like an update:
 	// drift: Report would be ignored and DriftFight would never count.
+	// verdict also gives Pending to content this process wrote while Cilium
+	// has not written Valid yet (no cilium-operator leader, or no Valid
+	// within ProbeTimeout). That content is not held, so a live difference
+	// is drift. After a restart the record is gone and such a Pending counts
+	// as in flight again.
 	inFlight := rec != nil && rec.RenderedHash == ch.RenderedHash &&
-		(rec.Verdict == v1alpha1.VerdictPending || rec.Verdict == v1alpha1.VerdictInvalid)
+		((rec.Verdict == v1alpha1.VerdictPending && !r.isWritten(p, ch.RenderedHash)) || rec.Verdict == v1alpha1.VerdictInvalid)
 
 	write := false
 	switch {
@@ -215,6 +224,9 @@ func (r *Reconciler) writeChild(ctx context.Context, p v1alpha1.PolicyObject, ch
 			return co, nil
 		}
 		live, wrote = updated, true
+		if ch.Role == v1alpha1.RolePrimary {
+			r.markWritten(p, ch.RenderedHash)
+		}
 		co.status.AppliedAt = &metav1.Time{Time: now}
 		op := "update"
 		if rel == adoptable {
@@ -231,6 +243,32 @@ func (r *Reconciler) writeChild(ctx context.Context, p v1alpha1.PolicyObject, ch
 	}
 	r.verdict(co, live, ch, facts, now, wrote || !changed)
 	return co, nil
+}
+
+// markWritten records that this process wrote the content with rendered hash
+// h to p's primary child.
+func (r *Reconciler) markWritten(p v1alpha1.PolicyObject, h string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.written == nil {
+		r.written = map[types.NamespacedName]string{}
+	}
+	r.written[client.ObjectKeyFromObject(p)] = string(p.GetUID()) + "/" + h
+}
+
+// isWritten reports whether the content this process last wrote to p's
+// primary child has rendered hash h.
+func (r *Reconciler) isWritten(p v1alpha1.PolicyObject, h string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.written[client.ObjectKeyFromObject(p)] == string(p.GetUID())+"/"+h
+}
+
+// forgetWritten drops the record of a policy that no longer exists.
+func (r *Reconciler) forgetWritten(key types.NamespacedName) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.written, key)
 }
 
 // verdict sets the Cilium verdict (design §3 step 6). matches is true when
@@ -479,7 +517,9 @@ func (r *Reconciler) cleanup(ctx context.Context, p v1alpha1.PolicyObject, res *
 // keeps the policy's name (M0.02), and the probe. The pass calls it when
 // cilium-config is unreadable (Forbidden, or failing for more than
 // ciliumConfigGrace; T3): candidates are then unsafe (design §16.3 item 8),
-// while everything else waits for facts the pass can trust.
+// while everything else waits for facts the pass can trust. The InvalidSpec
+// and ProtectedNamespace exits call it too while ShadowSafe is false,
+// because they return before cleanup.
 func (r *Reconciler) deleteCandidates(ctx context.Context, p v1alpha1.PolicyObject) error {
 	return r.cleanup(ctx, p, &render.Result{}, map[string]bool{p.GetName(): true}, false, true)
 }

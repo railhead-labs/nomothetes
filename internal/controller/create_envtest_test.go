@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -310,6 +311,110 @@ func TestShadowUnsafeDoesNotWaitForAHeldPrimary(t *testing.T) {
 	primary := mustGetCilium(t, ns, "api")
 	if app, _, _ := unstructured.NestedString(primary.Object, "spec", "endpointSelector", "matchLabels", "app"); app != "api" {
 		t.Fatalf("the held primary must keep its content: app=%q", app)
+	}
+}
+
+// The InvalidSpec and ProtectedNamespace exits return before cleanup, and
+// they end every pass while the spec stays invalid or the override stays
+// missing. An unsafe candidate must still go (design §16.3 item 8), as it
+// does when cilium-config cannot be read; the primary stays.
+func TestShadowUnsafeWhileBlocked(t *testing.T) {
+	for _, tc := range []struct {
+		name, ns, policy, reason string
+		create                   func(*v1alpha1.ManagedPolicy)
+		block                    func(*testing.T, *v1alpha1.ManagedPolicy)
+	}{
+		{
+			name: "invalid spec", policy: "api", reason: v1alpha1.ReasonInvalidSpec,
+			create: func(*v1alpha1.ManagedPolicy) {},
+			block: func(t *testing.T, m *v1alpha1.ManagedPolicy) {
+				obj := embedded("CiliumNetworkPolicy", m.Name, cnpSpec("api"))
+				obj["metadata"].(map[string]any)["finalizers"] = []any{"example.com/hold"}
+				m.Spec.Resource = raw(t, obj)
+			},
+		},
+		{
+			// kube-system is protected (the Cilium namespace). The override
+			// lets the children be written; removing it blocks the policy.
+			name: "protected namespace", ns: ciliumNS, policy: "shadow-prot", reason: v1alpha1.ReasonProtectedNamespace,
+			create: func(m *v1alpha1.ManagedPolicy) {
+				m.Annotations = map[string]string{v1alpha1.AnnotationAllowProtected: "true"}
+			},
+			block: func(_ *testing.T, m *v1alpha1.ManagedPolicy) {
+				delete(m.Annotations, v1alpha1.AnnotationAllowProtected)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ns := tc.ns
+			if ns == "" {
+				ns = newNamespace(t)
+			}
+			createMP(t, ns, tc.policy, cnpSpec("api"), cnpSpec("api-v2"), tc.create)
+			mp := waitCondition(t, ns, tc.policy, v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+			candName := ""
+			for _, c := range mp.Status.Children {
+				if c.Role == v1alpha1.RoleCandidate {
+					candName = c.Name
+				}
+			}
+			if candName == "" {
+				t.Fatalf("no candidate recorded: %+v", mp.Status.Children)
+			}
+			mustGetCilium(t, ns, candName)
+
+			updateMP(t, ns, tc.policy, func(m *v1alpha1.ManagedPolicy) { tc.block(t, m) })
+			waitCondition(t, ns, tc.policy, v1alpha1.ConditionApplied, metav1.ConditionFalse, tc.reason)
+			if _, err := getCilium(ns, candName); err != nil {
+				t.Fatalf("while candidates are safe, a blocked policy keeps its candidate: %v", err)
+			}
+
+			restore := setCiliumConfig(t, "enable-non-default-deny-policies", "false")
+			defer restore()
+			touch(t, ns, tc.policy)
+			waitGone(t, ns, candName)
+			if _, err := getCilium(ns, tc.policy); err != nil {
+				t.Fatalf("the primary stays: %v", err)
+			}
+			if c := condition(getMP(t, ns, tc.policy), v1alpha1.ConditionApplied); c == nil || c.Reason != tc.reason {
+				t.Fatalf("Applied = %+v, want reason %s", c, tc.reason)
+			}
+		})
+	}
+}
+
+// A primary the operator created reads Pending until Cilium writes Valid
+// (here the validator is paused). Its content is not held in the probe flow,
+// so a hand edit of it is drift, as for a child Cilium never validated (the
+// decision table in the M0.03 plan): drift: Report reports it, leaves the
+// child alone and creates no probe.
+func TestHandEditOfAPendingPrimaryIsDrift(t *testing.T) {
+	// Taking the lock waits out a validation in flight, as T9's
+	// fakeValidator.pause does.
+	validator.mu.Lock()
+	validator.paused.Store(true)
+	validator.mu.Unlock()
+	defer validator.paused.Store(false)
+
+	ns := newNamespace(t)
+	createMP(t, ns, "api", cnpSpec("api"), nil, func(m *v1alpha1.ManagedPolicy) { m.Spec.Drift = v1alpha1.DriftReport })
+	waitCondition(t, ns, "api", v1alpha1.ConditionAccepted, metav1.ConditionUnknown, v1alpha1.ReasonPending)
+
+	eventually(t, waitShort, func() error {
+		u, err := getCilium(ns, "api")
+		if err != nil {
+			return err
+		}
+		u.Object["spec"] = cnpSpec("hand-edited")
+		return k8s.Update(context.Background(), u)
+	})
+	waitCondition(t, ns, "api", v1alpha1.ConditionDrifted, metav1.ConditionTrue, v1alpha1.ReasonDriftDetected)
+	if _, err := getCilium(ns, render.ProbeName("api")); !isNotFound(err) {
+		t.Fatalf("a hand edit is not an update, so no probe may be created: %v", err)
+	}
+	child := mustGetCilium(t, ns, "api")
+	if app, _, _ := unstructured.NestedString(child.Object, "spec", "endpointSelector", "matchLabels", "app"); app != "hand-edited" {
+		t.Fatalf("drift: Report must leave the child alone: app=%q", app)
 	}
 }
 
