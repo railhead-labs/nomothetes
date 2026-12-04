@@ -16,6 +16,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	sigsjson "sigs.k8s.io/json"
 	"sigs.k8s.io/yaml"
 
@@ -92,9 +93,17 @@ func decode(path string, index, start int, lines []string) (Document, bool) {
 		return Document{}, false
 	}
 	d := Document{Path: path, Index: index, Line: start + first}
-	j, err := yaml.YAMLToJSONStrict([]byte(strings.Join(lines, "")))
+	raw := strings.Join(lines, "")
+	j, err := yaml.YAMLToJSONStrict([]byte(raw))
 	if err != nil {
 		d.Err = fmt.Errorf("document %d: %w", index, err)
+		return d, true
+	}
+	// YAMLToJSONStrict converts only the first object and drops the rest,
+	// but kubectl reads "{...}{...}", or JSON followed by YAML, as several
+	// objects. Skipping them would hide them from the reviewer.
+	if n := countObjects(raw); n > 1 {
+		d.Err = fmt.Errorf("document %d: %d objects without a --- separator", index, n)
 		return d, true
 	}
 	obj := &unstructured.Unstructured{}
@@ -106,6 +115,12 @@ func decode(path string, index, start int, lines []string) (Document, bool) {
 			err = errors.New("kind is missing or not a string")
 		}
 		d.Err = fmt.Errorf("document %d: %w", index, err)
+		return d, true
+	}
+	// kubectl applies each item of a list, which checks of the list itself
+	// would never see.
+	if obj.IsList() {
+		d.Err = fmt.Errorf("document %d: list objects are not supported; put each object in its own document", index)
 		return d, true
 	}
 	d.JSON, d.Object = j, obj
@@ -142,6 +157,22 @@ func decode(path string, index, start int, lines []string) (Document, bool) {
 	}
 	d.Policy = p
 	return d, true
+}
+
+// countObjects counts the non-null objects that kubectl's decoder reads from
+// s, up to the first decoding error.
+func countObjects(s string) int {
+	dec := utilyaml.NewYAMLOrJSONDecoder(strings.NewReader(s), 4096)
+	n := 0
+	for {
+		var v any
+		if dec.Decode(&v) != nil {
+			return n
+		}
+		if v != nil {
+			n++
+		}
+	}
 }
 
 // ReadFile reads and parses one regular file of at most MaxFileBytes.

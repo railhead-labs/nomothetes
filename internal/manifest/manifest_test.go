@@ -261,3 +261,56 @@ func TestParseRejectsContentAfterSeparator(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRejectsObjectsWithoutSeparator(t *testing.T) {
+	const cm = `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a"}}`
+	const mpJSON = `{"apiVersion":"policy.nomothetes.io/v1alpha1","kind":"ManagedPolicy","metadata":{"name":"hidden","namespace":"shop"},"spec":{}}`
+	const mpYAML = "apiVersion: policy.nomothetes.io/v1alpha1\nkind: ManagedPolicy\nmetadata: {name: hidden, namespace: shop}\nspec: {}\n"
+	const yamlCM = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n"
+	for _, c := range []struct {
+		name, in        string
+		want, line, idx int
+	}{
+		{"adjacent JSON objects", cm + mpJSON + "\n", 1, 1, 0},
+		{"JSON objects on separate lines", cm + "\n" + mpJSON + "\n", 1, 1, 0},
+		{"JSON object then YAML", cm + "\n" + mpYAML, 1, 1, 0},
+		{"between documents", yamlCM + "---\n" + cm + "\n" + mpJSON + "\n", 2, 5, 1},
+	} {
+		docs := Parse("x.json", []byte(c.in))
+		if len(docs) != c.want {
+			t.Fatalf("%s: got %d documents, want %d: %+v", c.name, len(docs), c.want, docs)
+		}
+		d := docs[c.want-1]
+		if d.Err == nil || d.Object != nil || d.Policy != nil {
+			t.Fatalf("%s: several objects without --- must be an error: %+v", c.name, d)
+		}
+		if !strings.Contains(d.Err.Error(), "2 objects without a --- separator") || strings.Contains(d.Err.Error(), "hidden") {
+			t.Errorf("%s: err = %v", c.name, d.Err)
+		}
+		if d.Line != c.line || d.Index != c.idx {
+			t.Errorf("%s: line %d index %d, want line %d index %d", c.name, d.Line, d.Index, c.line, c.idx)
+		}
+	}
+	// kubectl skips null and comments, so these are still one object.
+	for _, in := range []string{cm + " # a comment\n", cm + "\n# a comment\n", cm + "\nnull\n"} {
+		docs := Parse("x.json", []byte(in))
+		if len(docs) != 1 || docs[0].Err != nil || docs[0].Object.GetName() != "a" {
+			t.Errorf("%q must parse as one object: %+v", in, docs)
+		}
+	}
+}
+
+func TestParseRejectsListObjects(t *testing.T) {
+	for _, in := range []string{
+		"apiVersion: v1\nkind: List\nitems:\n- apiVersion: policy.nomothetes.io/v1alpha1\n  kind: ManagedPolicy\n  metadata: {name: hidden, namespace: shop}\n  spec: {}\n",
+		`{"apiVersion":"v1","kind":"ConfigMapList","items":[{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"hidden"}}]}`,
+	} {
+		docs := Parse("l.yaml", []byte(in))
+		if len(docs) != 1 || docs[0].Err == nil || docs[0].Object != nil || docs[0].Policy != nil {
+			t.Fatalf("a list object must be an error: %+v", docs)
+		}
+		if err := docs[0].Err.Error(); err != "document 0: list objects are not supported; put each object in its own document" {
+			t.Errorf("err = %v", err)
+		}
+	}
+}
