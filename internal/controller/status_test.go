@@ -115,7 +115,7 @@ func TestCleanMessage(t *testing.T) {
 	if got := cleanMessage("a\x1b[31mb\U0000202Ec"); got != "abc" {
 		t.Fatalf("cleanMessage = %q", got)
 	}
-	long := strings.Repeat("\U0001F600", 400) // 1600 bytes
+	long := "x" + strings.Repeat("\U0001F600", 400) // 1601 bytes: byte 1024 is inside a rune
 	got := cleanMessage(long)
 	if len(got) > MaxMessageLength || !strings.HasSuffix(got, "\U0001F600") {
 		t.Fatalf("cleanMessage cut a rune or kept %d bytes", len(got))
