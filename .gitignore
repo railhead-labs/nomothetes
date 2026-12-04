@@ -13,5 +13,5 @@
 .vscode/
 
 # Local agent tooling state (may hold private data; never commit)
-/.claude-flow/
-/.swarm/
+.claude-flow/
+.swarm/
