@@ -28,16 +28,19 @@ func TestMain(m *testing.M) {
 	cfg, err := env.Start()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "envtest start:", err)
+		_ = env.Stop()
 		os.Exit(1)
 	}
 	scheme := runtime.NewScheme()
 	if err := AddToScheme(scheme); err != nil {
 		fmt.Fprintln(os.Stderr, "scheme:", err)
+		_ = env.Stop()
 		os.Exit(1)
 	}
 	k8s, err = client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "client:", err)
+		_ = env.Stop()
 		os.Exit(1)
 	}
 	code := m.Run()
