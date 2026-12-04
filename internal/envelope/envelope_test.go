@@ -34,7 +34,7 @@ func TestContextIsOmittedWhenEmpty(t *testing.T) {
 
 func TestAddServerMessageCapsLengthAndCount(t *testing.T) {
 	e := New("X", Static, DataPathOffline)
-	e.AddServerMessage(strings.Repeat("\U000000E9", 400)) // 800 bytes
+	e.AddServerMessage(strings.Repeat("\U000020AC", 300)) // 900 bytes; byte 512 is inside a 3-byte rune
 	if got := e.Observed.ServerMessages[0]; len(got) > MaxServerMessageBytes || !utf8.ValidString(got) {
 		t.Fatalf("message not capped on a rune boundary: %d bytes", len(got))
 	}
