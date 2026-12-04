@@ -226,3 +226,38 @@ func TestReadPathsFollowsSymlinks(t *testing.T) {
 		t.Fatalf("a symlinked directory must be walked: %+v", docs)
 	}
 }
+
+func TestParseRejectsContentAfterSeparator(t *testing.T) {
+	const hidden = "--- {apiVersion: policy.nomothetes.io/v1alpha1, kind: ManagedPolicy, metadata: {name: hidden, namespace: shop}, spec: {}}\n"
+	const cm = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n"
+	for _, c := range []struct {
+		name, yaml      string
+		want, line, idx int
+	}{
+		{"first line", hidden, 1, 1, 0},
+		{"between documents", cm + hidden, 2, 4, 1},
+		{"before a document", hidden + cm, 1, 1, 0},
+		{"CRLF", cm + strings.TrimSuffix(hidden, "\n") + "\r\n", 2, 4, 1},
+		{"tag with block content", cm + "--- !!map\n" + cm, 2, 4, 1},
+	} {
+		docs := Parse("s.yaml", []byte(c.yaml))
+		if len(docs) != c.want {
+			t.Fatalf("%s: got %d documents, want %d: %+v", c.name, len(docs), c.want, docs)
+		}
+		for _, d := range docs[:c.want-1] {
+			if d.Err != nil || d.Object.GetKind() != "ConfigMap" {
+				t.Fatalf("%s: the ConfigMap must parse: %+v", c.name, d)
+			}
+		}
+		d := docs[c.want-1]
+		if d.Err == nil || d.Object != nil || d.Policy != nil {
+			t.Fatalf("%s: content after --- must be an error: %+v", c.name, d)
+		}
+		if !strings.Contains(d.Err.Error(), "content after the --- separator") || strings.Contains(d.Err.Error(), "hidden") {
+			t.Errorf("%s: err = %v", c.name, d.Err)
+		}
+		if d.Line != c.line || d.Index != c.idx {
+			t.Errorf("%s: line %d index %d, want line %d index %d", c.name, d.Line, d.Index, c.line, c.idx)
+		}
+	}
+}

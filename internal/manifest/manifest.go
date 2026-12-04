@@ -48,19 +48,29 @@ func Parse(path string, data []byte) []Document {
 	var docs []Document
 	lines := strings.SplitAfter(string(data), "\n")
 	var cur []string
+	var sepErr error
 	start, index := 1, 0
 	flush := func() {
-		if d, ok := decode(path, index, start, cur); ok {
+		if sepErr != nil {
+			docs = append(docs, Document{Path: path, Index: index, Line: start - 1, Err: sepErr})
+			sepErr = nil
+		} else if d, ok := decode(path, index, start, cur); ok {
 			docs = append(docs, d)
 		}
 		index++
 	}
 	for i, l := range lines {
-		if separatorRE.MatchString(strings.TrimRight(l, "\r\n")) {
+		if t := strings.TrimRight(l, "\r\n"); separatorRE.MatchString(t) {
 			if i > 0 {
 				flush()
 			}
 			cur, start = nil, i+2
+			// YAML allows content after "---", such as "--- {kind: ...}".
+			// Skipping it would hide a document from the reviewer, so it is
+			// an error, as in apimachinery's YAML reader, which kubectl uses.
+			if rest := strings.TrimSpace(t[3:]); rest != "" && !strings.HasPrefix(rest, "#") {
+				sepErr = fmt.Errorf("document %d: content after the --- separator", index)
+			}
 			continue
 		}
 		cur = append(cur, l)
