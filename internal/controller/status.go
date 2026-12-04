@@ -8,6 +8,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/nomothetes/nomothetes/api/v1alpha1"
+	"github.com/nomothetes/nomothetes/internal/admission"
 	"github.com/nomothetes/nomothetes/internal/findings"
 	"github.com/nomothetes/nomothetes/internal/nomoinfo"
 	"github.com/nomothetes/nomothetes/internal/render"
@@ -65,10 +66,12 @@ func (o *outcome) fail(c *cond) *cond {
 	return c
 }
 
-// ready derives the Ready condition (design §3 step 8).
+// ready derives the Ready condition (design §3 step 8). Every guard state the
+// pass stops at (GuardResult.Blocked: all but Guarded and Unguarded, the zero
+// value included) is GuardMissing.
 func ready(o *outcome) cond {
 	switch {
-	case o.guard == nomoinfo.GuardMissing:
+	case admission.GuardResult{State: o.guard}.Blocked():
 		return cond{metav1.ConditionFalse, v1alpha1.ReasonGuardMissing, o.guardMessage}
 	case o.suspended:
 		return cond{metav1.ConditionFalse, v1alpha1.ReasonSuspended, "spec.suspend is true; children are not written"}

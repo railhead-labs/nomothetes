@@ -11,9 +11,7 @@ import (
 	"time"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
@@ -55,35 +53,27 @@ func condString(c *metav1.Condition) string {
 	return string(c.Status) + " " + c.Reason + " (" + c.Message + ")"
 }
 
-// removeClusterPolicy deletes the CMP and its CCNP child (envtest runs no
-// garbage collector), then the CCNP CRD, and waits until all are gone and the
-// kind is no longer served: the state the suite starts in.
+// removeClusterPolicy deletes the CMP (envtest runs no garbage collector) and
+// then the CCNP CRD, and waits until both are gone and the kind is no longer
+// served: the state the suite starts in. The CRD takes its CCNPs with it: the
+// API server's CRD finalizer deletes every instance before the CRD goes, and
+// the API server refuses to create one while the CRD is terminating. So no
+// CCNP outlives the uninstall, not even one created by a pass that read the
+// CMP before it was deleted, and the children need no delete of their own.
 func removeClusterPolicy(t *testing.T, name string, crds envtest.CRDInstallOptions) {
 	t.Helper()
 	ctx := context.Background()
 	if err := k8s.Delete(ctx, &v1alpha1.ClusterManagedPolicy{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil && !isNotFound(err) {
 		t.Fatalf("delete CMP: %v", err)
 	}
-	child := &unstructured.Unstructured{}
-	child.SetGroupVersionKind(ciliumKinds[1])
-	child.SetName(name)
-	if err := k8s.Delete(ctx, child); err != nil && !isNotFound(err) && !meta.IsNoMatchError(err) {
-		t.Fatalf("delete CCNP: %v", err)
-	}
-	eventually(t, waitShort, func() error {
-		if err := k8s.Get(ctx, types.NamespacedName{Name: name}, &v1alpha1.ClusterManagedPolicy{}); !isNotFound(err) {
-			return fmt.Errorf("CMP %s still exists (err=%v)", name, err)
-		}
-		if _, err := getCilium("", name); !isNotFound(err) && !meta.IsNoMatchError(err) {
-			return fmt.Errorf("CCNP %s still exists (err=%v)", name, err)
-		}
-		return nil
-	})
 	if err := envtest.UninstallCRDs(restCfg, crds); err != nil {
 		t.Fatalf("uninstall the CCNP CRD: %v", err)
 	}
 	checker := checkerFor(t, restCfg, testCfg)
 	eventually(t, waitShort, func() error {
+		if err := k8s.Get(ctx, types.NamespacedName{Name: name}, &v1alpha1.ClusterManagedPolicy{}); !isNotFound(err) {
+			return fmt.Errorf("CMP %s still exists (err=%v)", name, err)
+		}
 		err := k8s.Get(ctx, client.ObjectKey{Name: "ciliumclusterwidenetworkpolicies.cilium.io"}, &apiextensionsv1.CustomResourceDefinition{})
 		if !isNotFound(err) {
 			return fmt.Errorf("the CCNP CRD still exists (err=%v)", err)

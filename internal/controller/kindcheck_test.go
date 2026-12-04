@@ -61,7 +61,10 @@ func TestKindCheckerNotServed(t *testing.T) {
 	if err != nil || reason != v1alpha1.ReasonKindNotServed || !strings.Contains(msg, "CiliumClusterwideNetworkPolicy") {
 		t.Fatalf("Check = %q %q %v", reason, msg, err)
 	}
-	tp, _ := kinds.ByKind("TracingPolicy")
+	tp, ok := kinds.ByKind("TracingPolicy")
+	if !ok {
+		t.Fatal("kinds.ByKind does not know TracingPolicy")
+	}
 	if reason, _, _ := NewKindChecker(disc, c, cfg, 0).Check(context.Background(), tp, ""); reason != v1alpha1.ReasonKindNotServed {
 		t.Fatalf("a kind this release does not serve = %q", reason)
 	}

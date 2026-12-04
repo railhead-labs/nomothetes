@@ -77,6 +77,22 @@ func TestReadyPrecedence(t *testing.T) {
 	}
 }
 
+// admission.GuardResult.Blocked() is true for every state but Guarded and
+// Unguarded, and the pass then stops before it writes. Ready must name that
+// cause, GuardMissing with the guard's message, for every blocking state, not
+// only for the GuardMissing value.
+func TestReadyReportsEveryBlockedGuard(t *testing.T) {
+	for name, state := range map[string]nomoinfo.GuardState{"zero value": "", "unrecognised": "Degraded"} {
+		t.Run(name, func(t *testing.T) {
+			o := &outcome{guard: state, guardMessage: "a Nomothetes VAP or binding does not match"}
+			got := ready(o)
+			if got.Status != metav1.ConditionFalse || got.Reason != v1alpha1.ReasonGuardMissing || got.Message != o.guardMessage {
+				t.Fatalf("ready = %s %s (%s), want False %s (%s)", got.Status, got.Reason, got.Message, v1alpha1.ReasonGuardMissing, o.guardMessage)
+			}
+		})
+	}
+}
+
 func TestSetStatusStampsGenerationAndKeepsUntouchedConditions(t *testing.T) {
 	mp := &v1alpha1.ManagedPolicy{}
 	mp.Generation = 4

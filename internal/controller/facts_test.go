@@ -142,6 +142,142 @@ func TestCiliumFactsValidatorPrecedence(t *testing.T) {
 	}
 }
 
+// cilium-operator's hive binds validate-network-policy to the environment
+// variable CILIUM_VALIDATE_NETWORK_POLICY (prefix CILIUM_, the flag name
+// upper-cased, "-" to "_"). Viper ignores an empty variable (AllowEmptyEnv is
+// false and nothing in Cilium or hive sets it), and hive decodes a set one
+// with mapstructure's weak string-to-bool, strconv.ParseBool untrimmed; a
+// value it rejects stops cilium-operator from starting (unknown). The kubelet
+// sets a name listed twice from the last entry, and a valueFrom value lives
+// elsewhere (unknown). Only the cilium-operator container counts.
+func TestValidatorEnv(t *testing.T) {
+	op := func(env ...corev1.EnvVar) []corev1.Container {
+		return []corev1.Container{{Name: "cilium-operator", Env: env}}
+	}
+	lit := func(v string) corev1.EnvVar { return corev1.EnvVar{Name: validatorEnvName, Value: v} }
+	from := func(src corev1.EnvVarSource) corev1.EnvVar {
+		return corev1.EnvVar{Name: validatorEnvName, ValueFrom: &src}
+	}
+	cmRef := corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: "cilium-config"}, Key: "validate-network-policy",
+	}}
+	for _, tc := range []struct {
+		name string
+		cs   []corev1.Container
+		want validatorSetting
+	}{
+		{"no containers", nil, validatorUnset},
+		{"not set", op(corev1.EnvVar{Name: "CILIUM_DEBUG", Value: "false"}), validatorUnset},
+		{"false", op(lit("false")), validatorOff},
+		{"true", op(lit("true")), validatorOn},
+		{"0", op(lit("0")), validatorOff},
+		{"F", op(lit("F")), validatorOff},
+		{"FALSE", op(lit("FALSE")), validatorOff},
+		{"1", op(lit("1")), validatorOn},
+		{"T", op(lit("T")), validatorOn},
+		{"empty value is unset", op(lit("")), validatorUnset},
+		{"padded value", op(lit(" false")), validatorUnknown},
+		{"unparseable", op(lit("off")), validatorUnknown},
+		{"unexpanded variable", op(lit("$(VALIDATE)")), validatorUnknown},
+		{"configMapKeyRef", op(from(cmRef)), validatorUnknown},
+		{"secretKeyRef", op(from(corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "s"}, Key: "k",
+		}})), validatorUnknown},
+		{"fieldRef", op(from(corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}})), validatorUnknown},
+		{"last wins (on)", op(lit("false"), lit("true")), validatorOn},
+		{"last wins (off)", op(lit("true"), lit("false")), validatorOff},
+		{"last empty wins, unset", op(lit("false"), lit("")), validatorUnset},
+		{"last valueFrom wins", op(lit("true"), from(cmRef)), validatorUnknown},
+		{"literal after valueFrom", op(from(cmRef), lit("false")), validatorOff},
+		{"name is case-sensitive", op(corev1.EnvVar{Name: "cilium_validate_network_policy", Value: "false"}), validatorUnset},
+		{"envFrom is not modelled", []corev1.Container{{Name: "cilium-operator", EnvFrom: []corev1.EnvFromSource{{
+			ConfigMapRef: &corev1.ConfigMapEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "env"}},
+		}}}}, validatorUnset},
+		{"only the cilium-operator container counts", []corev1.Container{
+			{Name: "sidecar", Env: []corev1.EnvVar{lit("false")}},
+			{Name: "cilium-operator"},
+		}, validatorUnset},
+		{"else the first container", []corev1.Container{
+			{Name: "operator", Env: []corev1.EnvVar{lit("false")}},
+			{Name: "sidecar"},
+		}, validatorOff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := validatorEnv(tc.cs); got != tc.want {
+				t.Fatalf("validatorEnv = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// CILIUM_VALIDATE_NETWORK_POLICY sits between the flag and cilium-config:
+// viper takes a flag set on the command line, then the environment, then the
+// config directory, then the default (true). An unparseable or valueFrom
+// value is unknown, never off, unless a flag decides first (viper then never
+// reads the variable). An unparseable cilium-config value stops
+// cilium-operator whatever the environment says.
+func TestCiliumFactsValidatorEnvPrecedence(t *testing.T) {
+	envVar := func(v string) []corev1.EnvVar { return []corev1.EnvVar{{Name: validatorEnvName, Value: v}} }
+	valueFrom := []corev1.EnvVar{{Name: validatorEnvName, ValueFrom: &corev1.EnvVarSource{
+		ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "x"}, Key: "y"},
+	}}}
+	configFalse := map[string]string{"validate-network-policy": "false"}
+	configTrue := map[string]string{"validate-network-policy": "true"}
+	for _, tc := range []struct {
+		name    string
+		config  map[string]string // nil: no cilium-config
+		args    []string
+		env     []corev1.EnvVar
+		sidecar []corev1.EnvVar // env of a sidecar listed before cilium-operator
+		off     bool
+	}{
+		{"env true beats config false", configFalse, nil, envVar("true"), nil, false},
+		{"env false beats config true", configTrue, nil, envVar("false"), nil, true},
+		{"env false, no cilium-config", nil, nil, envVar("false"), nil, true},
+		{"env 0 beats config true", configTrue, nil, envVar("0"), nil, true},
+		{"flag true beats env false", nil, []string{"--validate-network-policy=true"}, envVar("false"), nil, false},
+		{"bare flag beats env false", configFalse, []string{"--validate-network-policy"}, envVar("false"), nil, false},
+		{"flag false beats env true", configTrue, []string{"--validate-network-policy=false"}, envVar("true"), nil, true},
+		{"empty env, config false", configFalse, nil, envVar(""), nil, true},
+		{"empty env, config true", configTrue, nil, envVar(""), nil, false},
+		{"empty env alone", nil, nil, envVar(""), nil, false},
+		{"unparseable env, config false", configFalse, nil, envVar("off"), nil, false},
+		{"unparseable env alone", nil, nil, envVar("no"), nil, false},
+		{"flag false beats unparseable env", nil, []string{"--validate-network-policy=false"}, envVar("off"), nil, true},
+		{"valueFrom, config false", configFalse, nil, valueFrom, nil, false},
+		{"valueFrom alone", nil, nil, valueFrom, nil, false},
+		{"flag false beats valueFrom", nil, []string{"--validate-network-policy=false"}, valueFrom, nil, true},
+		{"sidecar env false is ignored", configTrue, nil, nil, envVar("false"), false},
+		{"sidecar env true is ignored", configFalse, nil, nil, envVar("true"), true},
+		{"unparseable config, env false", map[string]string{"validate-network-policy": "maybe"}, nil, envVar("false"), nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := fake.NewClientBuilder().WithScheme(factsScheme(t))
+			if tc.config != nil {
+				b = b.WithObjects(&corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Name: CiliumConfigName, Namespace: "kube-system"},
+					Data:       tc.config,
+				})
+			}
+			cs := []corev1.Container{{Name: "cilium-operator", Command: []string{"cilium-operator-generic"}, Args: tc.args, Env: tc.env}}
+			if tc.sidecar != nil {
+				cs = append([]corev1.Container{{Name: "sidecar", Env: tc.sidecar}}, cs...)
+			}
+			b = b.WithObjects(&appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Name: CiliumOperatorDeployment, Namespace: "kube-system"},
+				Spec:       appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: cs}}},
+			})
+			f, err := NewCiliumFacts(b.Build(), "kube-system", 0).Facts(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.ValidatorDisabled != tc.off {
+				t.Fatalf("ValidatorDisabled = %v, want %v", f.ValidatorDisabled, tc.off)
+			}
+		})
+	}
+}
+
 func TestLeaseHeld(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	lease := func(holder string, renewedAgo time.Duration, durationSec int32) *coordinationv1.Lease {

@@ -36,9 +36,11 @@ type Facts struct {
 	Cilium nomoinfo.Cilium
 	// ValidatorDisabled is true when cilium-operator runs with its policy
 	// validator off, so it does not write Valid: its Deployment sets
-	// --validate-network-policy to false, or does not set the flag and
-	// cilium-config sets validate-network-policy to false. A value
-	// cilium-operator cannot parse never counts as off.
+	// --validate-network-policy to false; or sets no flag and sets the
+	// environment variable CILIUM_VALIDATE_NETWORK_POLICY to false; or sets
+	// neither and cilium-config sets validate-network-policy to false. A
+	// value cilium-operator cannot parse, or an environment value from
+	// valueFrom (not read here), never counts as off.
 	ValidatorDisabled bool
 }
 
@@ -143,11 +145,12 @@ func (c *CiliumFacts) read(ctx context.Context, now time.Time) (Facts, error) {
 	}
 
 	dep := &appsv1.Deployment{}
-	flagValidator := validatorUnset
+	flagValidator, envValidator := validatorUnset, validatorUnset
 	if get(CiliumOperatorDeployment, dep) {
-		flagValidator = validatorFlag(dep.Spec.Template.Spec.Containers)
+		cs := dep.Spec.Template.Spec.Containers
+		flagValidator, envValidator = validatorFlag(cs), validatorEnv(cs)
 	}
-	f.ValidatorDisabled = validatorDisabled(flagValidator, cfgValidator)
+	f.ValidatorDisabled = validatorDisabled(flagValidator, envValidator, cfgValidator)
 
 	lease := &coordinationv1.Lease{}
 	if get(CiliumOperatorLease, lease) {
@@ -259,8 +262,10 @@ const (
 	validatorOn
 	validatorOff
 	// validatorUnknown: a value cilium-operator cannot parse. It then
-	// refuses to start (cobra returns pflag's parse error, and
-	// validateConfigMap rejects a cilium-config value), so it is never off.
+	// refuses to start (cobra returns pflag's parse error, validateConfigMap
+	// rejects a cilium-config value, and hive fails to decode an environment
+	// value), so it is never off. An environment value from valueFrom, which
+	// CiliumFacts does not resolve, is unknown too.
 	validatorUnknown
 )
 
@@ -273,17 +278,23 @@ func settingOf(v bool) validatorSetting {
 
 // validatorDisabled reports whether cilium-operator runs with its policy
 // validator off. In Cilium 1.18 to 1.20 the flag is a hive cell config
-// (default true) bound to one viper instance, together with the cilium-config
-// keys cilium-operator reads from its --config-dir. Viper takes a flag set on
-// the command line before the config directory, and the config directory
-// before the default. An unparseable value in either place stops
-// cilium-operator from starting: not off.
-func validatorDisabled(flag, config validatorSetting) bool {
+// (default true) bound to one viper instance, together with the environment
+// variable CILIUM_VALIDATE_NETWORK_POLICY and the cilium-config keys
+// cilium-operator reads from its --config-dir. Viper takes a flag set on the
+// command line first, then the environment, then the config directory, then
+// the default. An unparseable flag or cilium-config value stops
+// cilium-operator from starting whatever the other sources say: not off. An
+// environment value is read only when no flag is set, so an unknown one
+// (unparseable, or from valueFrom) is not off there, and a flag still decides
+// over it.
+func validatorDisabled(flag, env, config validatorSetting) bool {
 	switch {
 	case flag == validatorUnknown || config == validatorUnknown:
 		return false
 	case flag != validatorUnset:
 		return flag == validatorOff
+	case env != validatorUnset:
+		return env == validatorOff
 	default:
 		return config == validatorOff
 	}
@@ -350,6 +361,61 @@ func validatorFlag(cs []corev1.Container) validatorSetting {
 		}
 	}
 	return s
+}
+
+// validatorEnvName is the environment variable cilium-operator reads
+// validate-network-policy from. In Cilium 1.18 to 1.20 hive binds every cell
+// flag to viper with BindEnv(flag, EnvPrefix + upper(flag with "-" as "_")),
+// and Cilium's EnvPrefix is "CILIUM_". Viper looks the name up as given:
+// environment variable names are case-sensitive.
+const validatorEnvName = "CILIUM_VALIDATE_NETWORK_POLICY"
+
+// validatorEnv reads CILIUM_VALIDATE_NETWORK_POLICY from the env of the
+// cilium-operator container (operatorContainer, as for the flag):
+//   - a name listed more than once takes its last entry, as the kubelet
+//     builds the environment in order and a later entry replaces an earlier
+//     one;
+//   - a literal value is decoded as hive does: mapstructure's weak
+//     string-to-bool, strconv.ParseBool untrimmed. A value ParseBool rejects
+//     fails hive's config decode, and cilium-operator does not start
+//     (validatorUnknown). A literal that ParseBool accepts holds no "$(",
+//     so the kubelet's $(VAR) expansion cannot change it; one that holds a
+//     reference is unknown here, never off;
+//   - an empty value is unset: viper ignores an empty variable (AllowEmptyEnv
+//     is false, and neither hive nor Cilium sets it), so cilium-config or
+//     the default decides;
+//   - valueFrom (configMapKeyRef, secretKeyRef, fieldRef, ...) is unknown:
+//     its value lives elsewhere and is not read, so it is never off.
+//
+// envFrom is not modelled: the referenced objects are not read, and the
+// Cilium chart (1.18.17 to 1.20.5) puts no envFrom on the cilium-operator
+// container. A variable set only through envFrom reads as unset.
+func validatorEnv(cs []corev1.Container) validatorSetting {
+	c := operatorContainer(cs)
+	if c == nil {
+		return validatorUnset
+	}
+	var last *corev1.EnvVar
+	for i := range c.Env {
+		if c.Env[i].Name == validatorEnvName {
+			last = &c.Env[i]
+		}
+	}
+	switch {
+	case last == nil:
+		return validatorUnset
+	case last.Value != "":
+		// The kubelet uses Value when it is not empty, before valueFrom.
+		v, err := strconv.ParseBool(last.Value)
+		if err != nil {
+			return validatorUnknown
+		}
+		return settingOf(v)
+	case last.ValueFrom != nil:
+		return validatorUnknown
+	default:
+		return validatorUnset
+	}
 }
 
 // operatorContainer returns the container named cilium-operator, or the
