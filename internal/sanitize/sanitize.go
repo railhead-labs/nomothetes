@@ -121,10 +121,14 @@ func csiLen(s string) int {
 }
 
 // stringLen consumes a control string up to and including its terminator:
-// BEL, ESC \ or C1 ST (U+009C). An unterminated string runs to the end.
+// BEL, ESC \ or C1 ST (U+009C). It also stops before a newline, which it does
+// not consume, so one untrusted line in Text cannot hide the lines after it.
+// An unterminated string with no newline runs to the end.
 func stringLen(s string) int {
 	for i := 0; i < len(s); {
 		switch {
+		case s[i] == '\n':
+			return i
 		case s[i] == bel:
 			return i + 1
 		case s[i] == esc && i+1 < len(s) && s[i+1] == '\\':

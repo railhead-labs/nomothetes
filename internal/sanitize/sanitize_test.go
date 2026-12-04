@@ -55,6 +55,36 @@ func TestTextKeepsNewlineAndTab(t *testing.T) {
 	}
 }
 
+// An unterminated control string in one untrusted row must not hide the rows
+// after it, and a terminator in a later row must not hide the rows between.
+func TestControlStringStopsAtNewline(t *testing.T) {
+	cases := []struct {
+		name    string
+		in      string
+		want    string
+		removed int
+	}{
+		{"ESC SOS unterminated", "a\x1bXb\nc\n", "a\nc\n", 3},
+		{"ESC OSC closed by a later BEL", "a\x1b]x\nb\x07\n", "a\nb\n", 4},
+		{"C1 DCS unterminated", "a\U00000090x\nc", "a\nc", 2},
+		{"table row", "warning  W1  harmless\x1bX\nblocking  B1  real\nexit 1 (findings)\n", "warning  W1  harmless\nblocking  B1  real\nexit 1 (findings)\n", 2},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, n := Text(c.in)
+			if got != c.want {
+				t.Errorf("Text(%q) = %q, want %q", c.in, got, c.want)
+			}
+			if n.NonprintableRemoved != c.removed {
+				t.Errorf("removed = %d, want %d", n.NonprintableRemoved, c.removed)
+			}
+		})
+	}
+	if got, _ := String("a\x1bXb\nc"); got != "ac" {
+		t.Errorf("String = %q, want %q", got, "ac")
+	}
+}
+
 func TestCountsAdd(t *testing.T) {
 	c := Counts{NonprintableRemoved: 1, InvalidReplaced: 2}
 	c.Add(Counts{NonprintableRemoved: 3, InvalidReplaced: 4})
