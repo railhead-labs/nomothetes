@@ -153,8 +153,10 @@ func checkCilium(in *input, opts Options) error {
 			// The CRD only needs one of the four lists to be present, but
 			// Rule.Sanitize in every agent rejects a rule whose four lists are
 			// all empty, and CiliumNetworkPolicy.Parse then drops the whole
-			// policy. The 1.18 and 1.19 operators do not run Sanitize, so Valid
-			// stays True and only refusing it here surfaces the error.
+			// policy. The operator's validator also runs Sanitize (1.18 and
+			// 1.19: operator/pkg/networkpolicy/cell.go; 1.20: validator.go), so
+			// the probe would report Valid=False too; refusing here gives the
+			// author a lint-time error at the rule's path instead.
 			return invalid(p, "needs at least one non-empty ingress, ingressDeny, egress or egressDeny list: every Cilium agent rejects a rule without one")
 		}
 	}
