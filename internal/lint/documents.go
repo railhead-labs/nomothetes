@@ -80,7 +80,9 @@ func relPath(p, root string) string {
 // RepoRelative returns p relative to root, with forward slashes. Symlinks in
 // root and in p's directory are resolved first (the longest part that
 // exists), so a path under /var and a root under /private/var (macOS) agree.
-// p's last element is kept, so a linked file keeps its own name. ok is false
+// p's last element is kept, so a linked file keeps its own name. The one
+// exception is a p that resolves to the root itself (a symlinked checkout,
+// or "." with the cwd entered through the link): that is ".". ok is false
 // when p is outside root.
 func RepoRelative(root, p string) (rel string, ok bool) {
 	absRoot, err := filepath.Abs(root)
@@ -92,6 +94,9 @@ func RepoRelative(root, p string) (rel string, ok bool) {
 		return "", false
 	}
 	absRoot = resolveExisting(absRoot)
+	if r, err := filepath.EvalSymlinks(absP); err == nil && r == absRoot {
+		return ".", true
+	}
 	absP = filepath.Join(resolveExisting(filepath.Dir(absP)), filepath.Base(absP))
 	r, err := filepath.Rel(absRoot, absP)
 	if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {

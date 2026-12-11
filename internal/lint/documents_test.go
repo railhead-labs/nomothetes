@@ -274,6 +274,11 @@ func TestRepoRelativeResolvesSymlinks(t *testing.T) {
 		{real, filepath.Join(link, "nomothetes", "dev"), "nomothetes/dev", true},
 		{link, filepath.Join(real, "nomothetes", "dev", "a.yaml"), "nomothetes/dev/a.yaml", true},
 		{real, real, ".", true},
+		// The root itself, reached through the link (a symlinked checkout,
+		// or "." with the shell's cwd entered through it).
+		{link, link, ".", true},
+		{real, link, ".", true},
+		{link, real, ".", true},
 		{link, filepath.Join(real, "not", "yet", "there.yaml"), "not/yet/there.yaml", true},
 		{real, filepath.Dir(real), "", false},
 	}
@@ -282,5 +287,11 @@ func TestRepoRelativeResolvesSymlinks(t *testing.T) {
 		if got != c.want || ok != c.ok {
 			t.Errorf("RepoRelative(%s, %s) = %q, %v; want %q, %v", c.root, c.p, got, ok, c.want, c.ok)
 		}
+	}
+	// nomo lint . run from a cwd entered through the link: the logical $PWD
+	// is the link, the root (git rev-parse --show-toplevel) is physical.
+	t.Chdir(link)
+	if got, ok := RepoRelative(real, "."); got != "." || !ok {
+		t.Errorf(`RepoRelative(%s, ".") with cwd %s = %q, %v; want ".", true`, real, link, got, ok)
 	}
 }
