@@ -105,3 +105,10 @@ $(SETUP_ENVTEST): | $(LOCALBIN)
 $(GOLANGCI_LINT): | $(LOCALBIN)
 	GOBIN=$(LOCALBIN) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 	mv $(LOCALBIN)/golangci-lint $@
+
+## Chart and image (M0.04).
+IMG ?= ghcr.io/nomothetes/nomothetes-operator:dev
+
+.PHONY: chart
+chart: manifests ## Regenerate the chart's CRD, admission and family RBAC templates.
+	go run ./hack/genchart
