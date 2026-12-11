@@ -3,6 +3,7 @@ package verify
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -153,4 +154,41 @@ func TestBypassUnreadableTeamReadOnce(t *testing.T) {
 	if rv.teamCalls != 1 || len(b.errors) != 1 {
 		t.Fatalf("an unreadable team must be read once and its error recorded once: calls=%d errors=%v", rv.teamCalls, b.errors)
 	}
+}
+
+// TestBypassOrderDoesNotMatter checks every order of the approvers and of
+// the reviews: a valid approval passes, and the same errors are recorded,
+// whoever approved first and wherever an unreadable team sits.
+func TestBypassOrderDoesNotMatter(t *testing.T) {
+	ctx := context.Background()
+	teams := map[string][]string{"org/platform": {"bob"}}
+	cases := []struct {
+		name      string
+		approvers []string
+		reviews   []Review
+		detail    string
+		errs      int
+	}{
+		{"user approver and another reviewer", []string{"carol", "@org/broken"},
+			[]Review{{"mallory", "APPROVED", head}, {"carol", "APPROVED", head}}, "approved by carol", 0},
+		{"team approver and an unreadable team", []string{"@org/broken", "@org/platform"},
+			[]Review{{"mallory", "APPROVED", head}, {"bob", "APPROVED", head}}, "approved by bob (team org/platform)", 1},
+	}
+	for _, c := range cases {
+		for _, approvers := range [][]string{c.approvers, reversed(c.approvers)} {
+			for _, reviews := range [][]Review{c.reviews, reversed(c.reviews)} {
+				b := &bypass{approvers: approvers, reviews: &fakeReviews{pr: PullRequest{Author: "alice", HeadSHA: head}, reviews: reviews, teams: teams}}
+				ok, why := b.check(ctx, acceptedPolicy("INC-42"), "")
+				if !ok || !strings.Contains(why, c.detail) || len(b.errors) != c.errs {
+					t.Errorf("%s: approvers %v, reviews %v: check = %v, %q, errors %v", c.name, approvers, reviews, ok, why, b.errors)
+				}
+			}
+		}
+	}
+}
+
+func reversed[T any](s []T) []T {
+	s = slices.Clone(s)
+	slices.Reverse(s)
+	return s
 }

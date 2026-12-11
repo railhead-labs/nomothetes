@@ -63,7 +63,13 @@ func (b *bypass) check(ctx context.Context, p v1alpha1.PolicyObject, by string) 
 	if b.loadErr != nil {
 		return false, "the accepted annotation cannot be checked: pull-request reviews could not be read"
 	}
+	// Neither the decision nor the errors recorded depend on the order of the
+	// reviews or of gates.bypassApprovers: every approving login is checked
+	// against the user approvers first, and only then, if a login is left,
+	// every team is read before any is matched. An unreadable team refuses
+	// only when no other entry approves.
 	users, teams := splitApprovers(b.approvers)
+	var others []string
 	for _, login := range b.approved {
 		if strings.EqualFold(login, b.pr.Author) || matchesPromoter(login, by) {
 			continue
@@ -71,14 +77,27 @@ func (b *bypass) check(ctx context.Context, p v1alpha1.PolicyObject, by string) 
 		if slices.Contains(users, login) {
 			return true, "accepted annotation approved by " + login
 		}
-		for _, t := range teams {
-			members, err := b.teamMembers(ctx, t)
-			if err != nil {
-				return false, "the accepted annotation cannot be checked: team " + t + " could not be read"
+		others = append(others, login)
+	}
+	if len(others) > 0 && len(teams) > 0 {
+		unreadable := ""
+		members := make([][]string, len(teams))
+		for i, t := range teams {
+			m, err := b.teamMembers(ctx, t)
+			if err != nil && unreadable == "" {
+				unreadable = t
 			}
-			if slices.Contains(members, login) {
-				return true, fmt.Sprintf("accepted annotation approved by %s (team %s)", login, t)
+			members[i] = m
+		}
+		for _, login := range others {
+			for i, t := range teams {
+				if slices.Contains(members[i], login) {
+					return true, fmt.Sprintf("accepted annotation approved by %s (team %s)", login, t)
+				}
 			}
+		}
+		if unreadable != "" {
+			return false, "the accepted annotation cannot be checked: team " + unreadable + " could not be read"
 		}
 	}
 	sha := b.pr.HeadSHA
