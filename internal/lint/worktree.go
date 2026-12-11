@@ -69,9 +69,12 @@ func readWorkingFile(path string) ([]byte, bool, error) {
 }
 
 // resourceHistory returns the commits on rev that touched path, newest first,
-// at most limit of them.
+// at most limit of them. It follows first parents only, so it lists the
+// states the base branch itself had, never the intermediate commits of a
+// branch merged into it: nobody reviewed those as a state of the base branch,
+// and a Revert to one of them would skip the Narrowing and DenyOrL7 gates.
 func resourceHistory(ctx context.Context, root, rev, path string, limit int) ([]string, error) {
-	out, err := git(ctx, root, nil, "log", "-n", strconv.Itoa(limit), "--format=%H", rev, "--", path)
+	out, err := git(ctx, root, nil, "log", "--first-parent", "-n", strconv.Itoa(limit), "--format=%H", rev, "--", path)
 	if err != nil {
 		return nil, err
 	}

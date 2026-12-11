@@ -48,15 +48,31 @@ func Changed(ctx context.Context, opts ChangedOptions) (*ChangedResult, error) {
 	lintOpts.Workspace, lintOpts.Ignore, lintOpts.RepoRoot = base.Workspace, nil, root
 	prefix := layoutPrefix(base.Workspace)
 
-	var basePaths []string
+	// A base file under the layout that cannot be read stops the run. Outside
+	// the layout a read problem never counts, as on the working-tree side.
+	var basePaths, outsideSpecs, outsidePaths []string
 	for _, fc := range files {
-		if fc.Status != 'A' && policyFile(fc.Path) {
+		switch {
+		case fc.Status == 'A' || !policyFile(fc.Path):
+		case strings.HasPrefix(fc.Path, prefix):
 			basePaths = append(basePaths, fc.Path)
+		default:
+			outsidePaths = append(outsidePaths, fc.Path)
+			outsideSpecs = append(outsideSpecs, base.Rev+":"+fc.Path)
 		}
 	}
 	baseData, err := readRevFiles(ctx, root, base.Rev, basePaths)
 	if err != nil {
 		return nil, err
+	}
+	outsideBlobs, err := catFileEach(ctx, root, outsideSpecs)
+	if err != nil {
+		return nil, err
+	}
+	for i, b := range outsideBlobs {
+		if b != nil {
+			baseData[outsidePaths[i]] = b
+		}
 	}
 
 	out := []findings.Finding{}
@@ -229,7 +245,9 @@ func embeddedHash(u *unstructured.Unstructured, err error) string {
 
 // earlierResourceHashes reads every version of path on the base branch (at
 // most HistoryLimit commits) and returns the resource hashes of the policy
-// with this identity.
+// with this identity. A version that cannot be read, such as one larger than
+// manifest.MaxFileBytes, is left out: Revert cannot match it, which only
+// makes the change stricter.
 func earlierResourceHashes(ctx context.Context, root string, base *Base, p, key string) ([]string, error) {
 	commits, err := resourceHistory(ctx, root, base.Rev, p, HistoryLimit)
 	if err != nil || len(commits) == 0 {
@@ -239,7 +257,7 @@ func earlierResourceHashes(ctx context.Context, root string, base *Base, p, key 
 	for i, c := range commits {
 		specs[i] = c + ":" + p
 	}
-	blobs, err := catFileBatch(ctx, root, specs)
+	blobs, err := catFileEach(ctx, root, specs)
 	if err != nil {
 		return nil, err
 	}
@@ -258,6 +276,30 @@ func earlierResourceHashes(ctx context.Context, root string, base *Base, p, key 
 		}
 	}
 	return out, nil
+}
+
+// catFileEach is catFileBatch for reads where one failure must not hide the
+// rest. One blob over manifest.MaxFileBytes fails a whole batch, so when the
+// batch fails it reads each spec on its own and leaves out (nil) the ones
+// that fail. Only a done ctx is an error.
+func catFileEach(ctx context.Context, root string, specs []string) ([][]byte, error) {
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	if blobs, err := catFileBatch(ctx, root, specs); err == nil {
+		return blobs, nil
+	}
+	blobs := make([][]byte, len(specs))
+	for i, s := range specs {
+		b, err := catFileBatch(ctx, root, []string{s})
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if err == nil {
+			blobs[i] = b[0]
+		}
+	}
+	return blobs, nil
 }
 
 // changeFindings turns one classified change into findings.

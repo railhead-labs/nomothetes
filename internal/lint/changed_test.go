@@ -309,10 +309,104 @@ func TestChangedPerClusterCopiesStayApart(t *testing.T) {
 	r.write("nomothetes.yaml", repoWS)
 	r.write(mpPath, resourceMP(okSpec, "", ""))
 	r.commit("dev")
-	r.write("nomothetes/prod-eu/shop/ciliumnetworkpolicy-api.yaml", resourceMP("", okSpec, ""))
+	// The dev-us copy leaves in the same change, so both sides are read and
+	// only identity keeps the two clusters apart.
+	if err := os.Remove(filepath.Join(r.dir, mpPath)); err != nil {
+		t.Fatal(err)
+	}
+	const prodPath = "nomothetes/prod-eu/shop/ciliumnetworkpolicy-api.yaml"
+	r.write(prodPath, resourceMP("", okSpec, ""))
 	res := r.changed("main")
-	if len(res.Changes) != 1 || res.Changes[0].Base != nil || len(res.Changes[0].Labels) != 0 {
-		t.Fatalf("the prod copy is a new candidate-only policy: %+v", res.Changes)
+	if len(res.Changes) != 2 {
+		t.Fatalf("want the dev-us removal and the prod-eu addition apart: %+v", res.Changes)
+	}
+	if c := res.Changes[0]; c.Path != mpPath || c.Base == nil || c.New != nil || !slices.Equal(c.Labels, []classify.Label{classify.Removal}) {
+		t.Fatalf("the dev-us copy is removed: %+v", c)
+	}
+	if c := res.Changes[1]; c.Path != prodPath || c.Base != nil || c.New == nil || len(c.Labels) != 0 {
+		t.Fatalf("the prod copy is a new candidate-only policy: %+v", c)
+	}
+	// Moving the enforced policy to prod is a first policy there, never an
+	// unchanged spec.
+	r.write(prodPath, resourceMP(okSpec, "", ""))
+	res = r.changed("main")
+	if len(res.Changes) != 2 || !slices.Equal(res.Changes[1].Labels, []classify.Label{classify.FirstPolicy}) || find(res.Findings, findings.CLS001).Observed.File != prodPath {
+		t.Fatalf("the enforced prod copy needs measured evidence: changes = %+v findings = %+v", labelsOf(res), res.Findings)
+	}
+}
+
+// widestSpec widens widerSpec once more.
+const widestSpec = widerSpec + `- fromEndpoints: [{matchLabels: {app: cron}}]
+  toPorts: [{ports: [{port: "9091", protocol: TCP}]}]
+`
+
+// A merged branch's intermediate commits were never states of the base
+// branch, so a change back to one of them is not a Revert.
+func TestChangedRevertReadsOnlyBaseBranchStates(t *testing.T) {
+	r := newRepo(t)
+	r.write("nomothetes.yaml", repoWS)
+	r.write(mpPath, resourceMP(widerSpec, "", ""))
+	r.commit("enforce")
+	r.git("switch", "-q", "-c", "feature")
+	r.write(mpPath, resourceMP(denySpec, "", ""))
+	r.commit("draft: narrow and deny")
+	r.write(mpPath, resourceMP(widestSpec, "", ""))
+	r.commit("final: widen")
+	r.git("switch", "-q", "main")
+	r.git("merge", "-q", "--no-ff", "-m", "merge feature", "feature")
+	r.write(mpPath, resourceMP(denySpec, "", ""))
+	res := r.changed("main")
+	if len(res.Changes) != 1 || !slices.Equal(res.Changes[0].Labels, []classify.Label{classify.DenyOrL7, classify.Narrowing}) {
+		t.Fatalf("changes = %+v", labelsOf(res))
+	}
+	if !has(res.Findings, findings.CLS002) || !has(res.Findings, findings.CLS003) || has(res.Findings, findings.REV001) {
+		t.Fatalf("findings = %+v", res.Findings)
+	}
+}
+
+// bigJSON is one JSON document larger than manifest.MaxFileBytes.
+func bigJSON() string {
+	return `{"data": "` + strings.Repeat("x", manifest.MaxFileBytes) + `"}`
+}
+
+// A large file outside the layout is skipped on the base side too, as on the
+// working-tree side, so it never stops the run.
+func TestChangedLargeFileOutsideLayout(t *testing.T) {
+	r := newRepo(t)
+	r.write("nomothetes.yaml", repoWS)
+	r.write("dashboards/big.json", bigJSON())
+	r.write(mpPath, resourceMP(okSpec, "", ""))
+	r.commit("enforce")
+	r.write("dashboards/big.json", bigJSON()+"\n")
+	r.write(mpPath, resourceMP(widerSpec, "", ""))
+	for _, step := range []string{"modified", "deleted"} {
+		if step == "deleted" {
+			if err := os.Remove(filepath.Join(r.dir, "dashboards", "big.json")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res := r.changed("main")
+		if len(res.Changes) != 1 || !slices.Equal(res.Changes[0].Labels, []classify.Label{classify.WidenOnly}) || len(res.Findings) != 0 {
+			t.Fatalf("%s: changes = %+v findings = %+v", step, labelsOf(res), res.Findings)
+		}
+	}
+}
+
+// A version in the file's history that is too large to read is left out of
+// Revert detection; it never stops the run.
+func TestChangedLargeVersionInHistory(t *testing.T) {
+	r := newRepo(t)
+	r.write("nomothetes.yaml", repoWS)
+	r.write(mpPath, bigJSON())
+	r.commit("too large")
+	r.write(mpPath, resourceMP(widerSpec, "", ""))
+	r.commit("v1")
+	r.write(mpPath, resourceMP(okSpec, "", ""))
+	r.commit("v2")
+	r.write(mpPath, resourceMP(widerSpec, "", ""))
+	res := r.changed("main")
+	if len(res.Changes) != 1 || !slices.Equal(res.Changes[0].Labels, []classify.Label{classify.Revert}) {
+		t.Fatalf("the readable versions still count: %+v", labelsOf(res))
 	}
 }
 
