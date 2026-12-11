@@ -118,10 +118,12 @@ func authorizerSpec(l literals) admissionregistrationv1.ValidatingAdmissionPolic
 }
 
 // authorizerRelevant skips UPDATEs that change neither spec nor annotations,
-// unless they write status or drop the orphan finalizer of a terminating object.
+// unless they write status, change ownerReferences or drop the orphan
+// finalizer of a terminating object.
 const authorizerRelevant = "request.operation != 'UPDATE' || request.?subResource.orValue('') == 'status' || " +
 	"object.spec != oldObject.spec || " +
 	"object.metadata.?annotations.orValue({}) != oldObject.metadata.?annotations.orValue({}) || " +
+	"object.metadata.?ownerReferences.orValue([]) != oldObject.metadata.?ownerReferences.orValue([]) || " +
 	"(has(oldObject.metadata.deletionTimestamp) && 'orphan' in oldObject.metadata.?finalizers.orValue([]) && " +
 	"!('orphan' in object.metadata.?finalizers.orValue([])))"
 
@@ -181,6 +183,12 @@ func authorizerVariables(l literals) []admissionregistrationv1.Variable {
 			"request.?options.?orphanDependents.orValue(false) == true : request.?options.?propagationPolicy.orValue('') == 'Orphan')"),
 		v("dropsOrphan", "variables.isUpdate && !variables.isStatus && has(oldObject.metadata.deletionTimestamp) && "+
 			"'orphan' in oldObject.metadata.?finalizers.orValue([]) && !('orphan' in object.metadata.?finalizers.orValue([]))"),
+		// A new or retargeted ownerReference on the policy itself: once its owner
+		// is gone, the garbage collector deletes the policy and so its children.
+		// The GC may still drop references or flip blockOwnerDeletion.
+		v("addsOwnerRef", "!variables.isDelete && !variables.isStatus && object.metadata.?ownerReferences.orValue([]).exists(r, "+
+			"variables.isCreate || !oldObject.metadata.?ownerReferences.orValue([]).exists(o, "+
+			"o.uid == r.uid && o.apiVersion == r.apiVersion && o.kind == r.kind && o.name == r.name))"),
 		v("adoptSet", "!variables.isDelete && !variables.isStatus && 'policy.nomothetes.io/adopt' in variables.newAnn && "+
 			"(variables.isCreate || variables.newAnn['policy.nomothetes.io/adopt'] != variables.oldAnn[?'policy.nomothetes.io/adopt'].orValue(''))"),
 		v("protectedSet", "!variables.isDelete && !variables.isStatus && (variables.specChanged || variables.annotationsChanged) && "+
@@ -222,6 +230,8 @@ var authorizerValidations = []admissionregistrationv1.Validation{
 	check("!variables.dropsOrphan || variables.isSystemDeleter || "+
 		"((!variables.oldR || variables.mayDeleteOldR) && (!variables.oldC || variables.mayDeleteOldC))",
 		"removing the orphan finalizer lets the garbage collector delete the children: you need delete on the child kind"),
+	check("!variables.addsOwnerRef",
+		"an ownerReference on a ManagedPolicy or ClusterManagedPolicy lets the garbage collector delete it and its children; adding one is not allowed"),
 	check("!variables.adoptSet || (variables.mayAdoptUpdate && variables.mayAdoptDelete)",
 		"policy.nomothetes.io/adopt takes over an existing object: you need update and delete on it"),
 	check("!variables.protectedSet || variables.mayUseProtected",

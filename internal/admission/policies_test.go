@@ -106,6 +106,26 @@ func TestChildrenGuardMatchesEveryKindButNoSubresource(t *testing.T) {
 	}
 }
 
+// Once the owner named by an ownerReference on an MP or CMP is gone, the
+// garbage collector deletes the policy and so its children, as a system
+// deleter. The authorizer must see ownerReference changes and refuse new ones.
+// The T6 envtest suite proves the behaviour against an API server.
+func TestAuthorizerRefusesOwnerReferencesOnPolicies(t *testing.T) {
+	authz := mustExpected(t, opconfig.Default())[0].Policy.Spec
+	if len(authz.MatchConditions) != 1 || !strings.Contains(authz.MatchConditions[0].Expression,
+		"object.metadata.?ownerReferences.orValue([]) != oldObject.metadata.?ownerReferences.orValue([])") {
+		t.Error("matchCondition relevant-change skips UPDATEs that change only ownerReferences")
+	}
+	if expr := variable(t, authz, "addsOwnerRef"); !strings.Contains(expr, "variables.isCreate") || !strings.Contains(expr, "o.uid == r.uid") {
+		t.Errorf("addsOwnerRef = %s", expr)
+	}
+	if !slices.ContainsFunc(authz.Validations, func(v admissionregistrationv1.Validation) bool {
+		return v.Expression == "!variables.addsOwnerRef"
+	}) {
+		t.Error("no validation refuses a new ownerReference on a policy")
+	}
+}
+
 func allExpressions(spec admissionregistrationv1.ValidatingAdmissionPolicySpec) map[string]string {
 	out := map[string]string{}
 	for _, c := range spec.MatchConditions {
