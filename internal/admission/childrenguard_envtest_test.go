@@ -202,6 +202,8 @@ func TestChildrenGuardSystemDeleters(t *testing.T) {
 	specPatch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"ingress":[]}}`))
 	mustDeny(t, gc.Patch(ctx, childOf(owner, "owner-g-spec"), specPatch), PolicyChildrenGuard, "change its ManagedPolicy")
 	mustAllow(t, gc.Delete(ctx, childOf(owner, "owner-g-del")))
+	mustAllow(t, op.Create(ctx, childOf(owner, "owner-g-nmt-cdead00")))
+	mustAllow(t, gc.Delete(ctx, childOf(owner, "owner-g-nmt-cdead00")))
 
 	// Namespace teardown: DeleteCollection items reach admission with request.name "".
 	tdOwner := ownerMP(t, nsTeardown, "td-owner")
