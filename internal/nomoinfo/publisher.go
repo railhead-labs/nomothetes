@@ -209,8 +209,9 @@ var cnpGVK = schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "C
 // (pkg/option/runtime_options.go); "default" is also the flag default when
 // the key is absent (daemon/cmd/daemon_main.go). With "never" Cilium enforces
 // no policy, so the port is Unrestricted whatever the CNP says. Any other
-// value is Unknown where the CNP would make it Restricted: Cilium 1.18.17 does
-// not refuse it at start-up, and the operator cannot tell how it is enforced.
+// value is Unknown whatever the CNP says: Cilium 1.18.17 does not refuse it at
+// start-up, and the operator cannot tell how it is enforced. Only the three
+// known values (or empty) go on to the CNP rules.
 //
 // Known limit, for M1: Restricted proves less than it says. Cilium unions the
 // allow rules of every policy that selects the operator pod: other CNPs in
@@ -221,9 +222,12 @@ var cnpGVK = schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "C
 // that overrides it is not seen, and an unreadable cilium-config reads as one
 // without the key.
 func (p *Publisher) exposure(ctx context.Context, enablePolicy string) Exposure {
-	mode := strings.ToLower(strings.TrimSpace(enablePolicy))
-	if mode == "never" {
+	switch strings.ToLower(strings.TrimSpace(enablePolicy)) {
+	case "never":
 		return ExposureUnrestricted
+	case "", "default", "always":
+	default:
+		return ExposureUnknown
 	}
 	data, err := os.ReadFile(p.o.ExpectedNetworkPolicyPath)
 	if errors.Is(err, os.ErrNotExist) || p.o.ExpectedNetworkPolicyPath == "" {
@@ -259,11 +263,7 @@ func (p *Publisher) exposure(ctx context.Context, enablePolicy string) Exposure 
 	if err1 != nil || err2 != nil || wantHash != liveHash || !validTrue(live) {
 		return ExposureUnrestricted
 	}
-	switch mode {
-	case "", "default", "always":
-		return ExposureRestricted
-	}
-	return ExposureUnknown
+	return ExposureRestricted
 }
 
 // validTrue reports whether Cilium's Valid condition is True.

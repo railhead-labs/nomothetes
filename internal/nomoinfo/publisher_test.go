@@ -232,7 +232,7 @@ func TestExposure(t *testing.T) {
 // Cilium 1.18.17 trims and lowercases the value and knows default (also when
 // the key is absent), always and never (pkg/option/config.go,
 // pkg/option/runtime_options.go). never enforces nothing; a value Cilium does
-// not know is Unknown where the CNP alone would be Restricted.
+// not know is Unknown.
 func TestExposureFollowsEnablePolicy(t *testing.T) {
 	cases := map[string]Exposure{
 		"":         ExposureRestricted,
@@ -255,9 +255,9 @@ func TestExposureFollowsEnablePolicy(t *testing.T) {
 	}
 }
 
-// never is Unrestricted even where the CNP check would be Unknown; a value
-// Cilium does not know does not turn a CNP that restricts nothing into
-// Unknown.
+// enable-policy is decided before the CNP rules: never is Unrestricted even
+// where the CNP check would be Unknown, and a value Cilium does not know is
+// Unknown even where the CNP check would be Unrestricted.
 func TestExposureEnablePolicyAndTheCNPRules(t *testing.T) {
 	unreadable := filepath.Join(t.TempDir(), "dir")
 	if err := os.Mkdir(unreadable, 0o700); err != nil {
@@ -267,9 +267,30 @@ func TestExposureEnablePolicyAndTheCNPRules(t *testing.T) {
 	if got := p.exposure(context.Background(), "never"); got != ExposureUnrestricted {
 		t.Errorf("never with an unreadable expected spec: exposure = %s, want %s", got, ExposureUnrestricted)
 	}
-	p, _ = newTestPublisher(t, clusterObjects(), false, writeExpected(t))
-	if got := p.exposure(context.Background(), "disabled"); got != ExposureUnrestricted {
-		t.Errorf("unknown value without the CNP: exposure = %s, want %s", got, ExposureUnrestricted)
+	widened := expectedSpec()
+	widened["ingress"] = []any{map[string]any{"fromEntities": []any{"world"}}}
+	cases := map[string]struct {
+		cnp  client.Object
+		file bool
+	}{
+		"missing CNP":     {nil, true},
+		"invalid":         {operatorCNP(expectedSpec(), "False"), true},
+		"widened":         {operatorCNP(widened, "True"), true},
+		"policy disabled": {operatorCNP(expectedSpec(), "True"), false},
+	}
+	for name, c := range cases {
+		objs := clusterObjects()
+		if c.cnp != nil {
+			objs = append(objs, c.cnp)
+		}
+		file := filepath.Join(t.TempDir(), "absent")
+		if c.file {
+			file = writeExpected(t)
+		}
+		p, _ = newTestPublisher(t, objs, false, file)
+		if got := p.exposure(context.Background(), "disabled"); got != ExposureUnknown {
+			t.Errorf("unknown value, %s: exposure = %s, want %s", name, got, ExposureUnknown)
+		}
 	}
 }
 
