@@ -122,15 +122,19 @@ func classifyResource(b *builder, oldRes, newRes *unstructured.Unstructured) {
 		return
 	}
 	newRules, err := parseRules(newRes)
+	if oldRes == nil {
+		// A first policy keeps its measured labels even when the parser cannot
+		// read it, as in the kind-change branch: Narrowing alone is consentable.
+		b.add(FirstPolicy, reasonFirst)
+		if err != nil || hasDenyOrL7(newRules) {
+			b.add(DenyOrL7, reasonDenyOrL7First)
+		}
+	}
 	if err != nil {
 		b.add(Narrowing, reasonUnparseable)
 		return
 	}
 	if oldRes == nil {
-		b.add(FirstPolicy, reasonFirst)
-		if hasDenyOrL7(newRules) {
-			b.add(DenyOrL7, reasonDenyOrL7First)
-		}
 		return
 	}
 	if _, err := parseRules(oldRes); err != nil {

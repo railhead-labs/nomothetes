@@ -45,17 +45,20 @@ type selectorReqs struct {
 	reqs []string
 }
 
-// parseRules returns spec followed by every entry of specs.
+// parseRules returns spec followed by every entry of specs. A field the parser
+// reads counts as absent when it is a JSON null: no field of the Cilium policy
+// schemas is nullable, so the API server prunes such nulls before validating
+// (PruneNonNullableNullsWithoutDefaults) and Cilium never sees them.
 func parseRules(u *unstructured.Unstructured) ([]rule, error) {
 	var raw []map[string]any
-	if s, ok := u.Object["spec"]; ok {
+	if s, ok := u.Object["spec"]; ok && s != nil {
 		m, ok := s.(map[string]any)
 		if !ok {
 			return nil, errors.New("spec is not an object")
 		}
 		raw = append(raw, m)
 	}
-	if s, ok := u.Object["specs"]; ok {
+	if s, ok := u.Object["specs"]; ok && s != nil {
 		list, ok := s.([]any)
 		if !ok {
 			return nil, errors.New("specs is not a list")
@@ -99,13 +102,13 @@ func parseRule(m map[string]any) (rule, error) {
 			return r, err
 		}
 	}
-	if v, ok := m["enableDefaultDeny"]; ok {
+	if v, ok := m["enableDefaultDeny"]; ok && v != nil {
 		edd, ok := v.(map[string]any)
 		if !ok {
 			return r, errors.New("enableDefaultDeny is not an object")
 		}
 		for i, side := range sides {
-			if b, ok := edd[side]; ok {
+			if b, ok := edd[side]; ok && b != nil {
 				bv, ok := b.(bool)
 				if !ok {
 					return r, fmt.Errorf("enableDefaultDeny.%s is not a boolean", side)
@@ -225,6 +228,9 @@ func parseSelector(m map[string]any, key string) (*selectorReqs, error) {
 	}
 	s := &selectorReqs{reqs: []string{}}
 	for k, val := range sel {
+		if val == nil {
+			continue // pruned by the API server, like every null
+		}
 		switch k {
 		case "matchLabels":
 			labels, ok := val.(map[string]any)
@@ -232,6 +238,9 @@ func parseSelector(m map[string]any, key string) (*selectorReqs, error) {
 				return nil, fmt.Errorf("%s.matchLabels is not an object", key)
 			}
 			for lk, lv := range labels {
+				if lv == nil {
+					continue
+				}
 				str, ok := lv.(string)
 				if !ok {
 					return nil, fmt.Errorf("%s.matchLabels.%s is not a string", key, lk)

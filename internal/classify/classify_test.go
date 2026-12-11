@@ -1,6 +1,8 @@
 package classify
 
 import (
+	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -128,6 +130,72 @@ func TestUnparseableInputIsNarrowing(t *testing.T) {
 	} {
 		expect(t, name, labels(t, Input{Old: good, New: spec(bad, nil)}), Narrowing)
 	}
+}
+
+// TestNullIsAbsent: no field of the Cilium policy schemas is nullable, so the
+// API server prunes every null before validating and Cilium never sees one.
+// The parser reads a null as absent, so a first policy that carries one keeps
+// FirstPolicy (measured evidence) instead of Narrowing (a consent clears it).
+func TestNullIsAbsent(t *testing.T) {
+	sel := "matchLabels: {app: api}"
+	variants := map[string]*runtime.RawExtension{
+		"matchExpressions null":   cnp(t, strings.Replace(base, sel, sel+", matchExpressions: null", 1)),
+		"matchLabels null":        cnp(t, strings.Replace(base, sel, "matchLabels: null, matchExpressions: [{key: app, operator: In, values: [api]}]", 1)),
+		"label value null":        cnp(t, strings.Replace(base, sel, "matchLabels: {app: api, tier: null}", 1)),
+		"enableDefaultDeny null":  cnp(t, base+"enableDefaultDeny: null\n"),
+		"default-deny sides null": cnp(t, base+"enableDefaultDeny: {ingress: null, egress: null}\n"),
+		"spec null":               moveSpec(t, cnp(t, base), true),
+		"specs null":              moveSpec(t, cnp(t, base), false),
+	}
+	want := rulesOf(t, cnp(t, base))
+	for name, r := range variants {
+		expect(t, name, labels(t, Input{New: spec(r, nil)}), FirstPolicy)
+		if got := rulesOf(t, r); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: rules = %+v, want the rules of base %+v", name, got, want)
+		}
+	}
+}
+
+// TestUnparseableFirstPolicyKeepsFirstPolicy: a first policy the parser cannot
+// read keeps FirstPolicy and DenyOrL7, as a kind change does.
+func TestUnparseableFirstPolicyKeepsFirstPolicy(t *testing.T) {
+	bad := raw(`{"apiVersion":"cilium.io/v2","kind":"CiliumNetworkPolicy","spec":{"endpointSelector":{},"ingress":{}}}`)
+	expect(t, "unparseable first policy", labels(t, Input{New: spec(bad, nil)}), DenyOrL7, FirstPolicy, Narrowing)
+}
+
+// moveSpec returns r with its spec moved into a one-entry specs list. When
+// nullSpec is true it also sets spec to null; otherwise it keeps spec and
+// sets specs to null instead.
+func moveSpec(t *testing.T, r *runtime.RawExtension, nullSpec bool) *runtime.RawExtension {
+	t.Helper()
+	var obj map[string]any
+	if err := json.Unmarshal(r.Raw, &obj); err != nil {
+		t.Fatal(err)
+	}
+	if nullSpec {
+		obj["specs"] = []any{obj["spec"]}
+		obj["spec"] = nil
+	} else {
+		obj["specs"] = nil
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &runtime.RawExtension{Raw: b}
+}
+
+func rulesOf(t *testing.T, r *runtime.RawExtension) []rule {
+	t.Helper()
+	u, err := (&v1alpha1.ManagedPolicySpec{Resource: r}).ResourceObject()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := parseRules(u)
+	if err != nil {
+		t.Fatalf("parseRules: %v", err)
+	}
+	return rules
 }
 
 func TestKindChange(t *testing.T) {
