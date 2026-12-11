@@ -20,6 +20,9 @@ type Schema struct {
 	structural *structuralschema.Structural
 	validator  apiservervalidation.SchemaValidator
 	cel        *schemacel.Validator
+	// hasStatus is true when the version has a status subresource; a create
+	// then drops status before it validates.
+	hasStatus bool
 }
 
 func compile(crdYAML []byte, apiVersion string) (*Schema, error) {
@@ -56,6 +59,7 @@ func compile(crdYAML []byte, apiVersion string) (*Schema, error) {
 			structural: st,
 			validator:  val,
 			cel:        schemacel.NewValidator(st, true, celconfig.PerCallLimit),
+			hasStatus:  v.Subresources != nil && v.Subresources.Status != nil,
 		}, nil
 	}
 	return nil, fmt.Errorf("version %s not found", gv.Version)

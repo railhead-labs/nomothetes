@@ -82,6 +82,30 @@ func TestUnknownFieldIsReported(t *testing.T) {
 	}
 }
 
+// Every bundled CRD has a status subresource, so a create drops status
+// before it validates. An unknown status field is still a Strict error,
+// because the decoder reports it before status is dropped.
+func TestStatusIsDroppedOnCreate(t *testing.T) {
+	cnp, _ := For("cilium.io/v2", "CiliumNetworkPolicy", 20)
+	badType := goodCNP + "status: {derivativePolicies: {x: {enforcing: \"yes\"}}}\n"
+	if v := cnp.Validate(obj(t, badType)); len(v) != 0 {
+		t.Errorf("CNP with a bad-type status: %s", paths(v))
+	}
+	mp, _ := For("policy.nomothetes.io/v1alpha1", "ManagedPolicy", 0)
+	partial := goodMP + "status: {conditions: [{type: Ready}]}\n"
+	if v := mp.Validate(obj(t, partial)); len(v) != 0 {
+		t.Errorf("MP with a partial status: %s", paths(v))
+	}
+	o := obj(t, goodCNP+"status: {bogus: 1}\n")
+	got := paths(cnp.Validate(o))
+	if !strings.Contains(got, "status.bogus: unknown field") {
+		t.Fatalf("an unknown status field must still be reported:\n%s", got)
+	}
+	if _, ok := o["status"]; !ok {
+		t.Fatal("Validate must not modify its input")
+	}
+}
+
 func TestKafkaIsUnknownOnlyOn120(t *testing.T) {
 	k := obj(t, goodCNP)
 	tp := k["spec"].(map[string]any)["ingress"].([]any)[0].(map[string]any)["toPorts"].([]any)[0].(map[string]any)

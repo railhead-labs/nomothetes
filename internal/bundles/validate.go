@@ -46,6 +46,11 @@ func (s *Schema) Validate(obj map[string]any) []Violation {
 	if ferr != nil {
 		return sortViolations(append(out, fromFieldErrors(field.ErrorList{ferr})...))
 	}
+	if s.hasStatus {
+		// PrepareForCreate drops status when the CRD has a status subresource.
+		// Unknown status fields are reported above: the decoder finds them first.
+		delete(o, "status")
+	}
 	structuraldefaulting.Default(o, s.structural)
 
 	var errs field.ErrorList
