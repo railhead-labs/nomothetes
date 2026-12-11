@@ -2,6 +2,7 @@ package lint
 
 import (
 	"context"
+	"fmt"
 	"path"
 	"path/filepath"
 	"slices"
@@ -30,11 +31,22 @@ type located struct {
 
 // Changed lints every MP or CMP document changed between Base and the working
 // tree, labels each change with classify, and reports CLS-*, REV-001,
-// BYPASS-001, CFG-001 and LAYOUT-001 findings. It runs git in RepoRoot.
+// BYPASS-001, CFG-001 and LAYOUT-001 findings. It runs git in RepoRoot, which
+// must be the top level of the Git working tree.
 func Changed(ctx context.Context, opts ChangedOptions) (*ChangedResult, error) {
 	root := opts.RepoRoot
 	if root == "" {
 		root = "."
+	}
+	// git diff and rev:path name paths from the top level, and the working-tree
+	// reads join them onto root. Below the top level every changed file would
+	// look missing, and a narrowing would pass as a removal.
+	sub, err := git(ctx, root, nil, "rev-parse", "--show-prefix")
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(string(sub)) != "" {
+		return nil, fmt.Errorf("%q is not the top level of its Git repository", root)
 	}
 	base, err := ReadBase(ctx, root, opts.Base)
 	if err != nil {
@@ -101,6 +113,11 @@ func Changed(ctx context.Context, opts ChangedOptions) (*ChangedResult, error) {
 						headObjs[identity(base.Workspace, fc.Path, d.Policy)] = located{fc.Path, d}
 					}
 				}
+			case err == nil && inLayout:
+				// git says the file is there (a skip-worktree or sparse entry,
+				// or one removed during the run). Read as a removal, its
+				// change would pass with only REV-001.
+				out = append(out, findings.New(findings.SPEC001, findings.Observed{File: fc.Path, Detail: "listed as changed but missing from the working tree"}))
 			}
 		}
 		if data, ok := baseData[fc.Path]; ok {

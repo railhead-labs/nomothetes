@@ -410,6 +410,58 @@ func TestChangedLargeVersionInHistory(t *testing.T) {
 	}
 }
 
+// git diff names paths from the top level, so a root below it would find every
+// changed file missing and pass a narrowing as a removal. Changed refuses it.
+func TestChangedNeedsTheTopLevel(t *testing.T) {
+	r := newRepo(t)
+	r.write("nomothetes.yaml", repoWS)
+	r.write(mpPath, resourceMP(widerSpec, "", ""))
+	r.commit("enforce")
+	r.write(mpPath, resourceMP(denySpec, "", ""))
+	sub := filepath.Join(r.dir, "nomothetes")
+	if _, err := Changed(context.Background(), ChangedOptions{Options: Options{RepoRoot: sub}, Base: "main"}); err == nil || !strings.Contains(err.Error(), "is not the top level of its Git repository") {
+		t.Fatalf("a subdirectory root = %v, want an error", err)
+	}
+	t.Chdir(sub)
+	if _, err := Changed(context.Background(), ChangedOptions{Base: "main"}); err == nil || !strings.Contains(err.Error(), "is not the top level of its Git repository") {
+		t.Fatalf("the default root in a subdirectory = %v, want an error", err)
+	}
+	// The top level reached through a symlink is still the top level.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(r.dir, link); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Changed(context.Background(), ChangedOptions{Options: Options{RepoRoot: link}, Base: "main"})
+	if err != nil {
+		t.Fatalf("a symlinked top level: %v", err)
+	}
+	if len(res.Changes) != 1 || !slices.Equal(res.Changes[0].Labels, []classify.Label{classify.DenyOrL7, classify.Narrowing}) {
+		t.Fatalf("changes = %+v", labelsOf(res))
+	}
+}
+
+// A path git lists as changed that the working tree lacks (here a
+// skip-worktree entry) is SPEC-001 under the layout, never a silent removal.
+func TestChangedMissingWorkingFileFailsClosed(t *testing.T) {
+	r := newRepo(t)
+	r.write("nomothetes.yaml", repoWS)
+	r.write(mpPath, resourceMP(widerSpec, "", ""))
+	r.commit("enforce")
+	r.write(mpPath, resourceMP(denySpec, "", ""))
+	r.git("add", mpPath)
+	r.git("update-index", "--skip-worktree", mpPath)
+	if err := os.Remove(filepath.Join(r.dir, mpPath)); err != nil {
+		t.Fatal(err)
+	}
+	res := r.changed("main")
+	if f := find(res.Findings, findings.SPEC001); f.Observed.File != mpPath || !strings.Contains(f.Observed.Detail, "missing from the working tree") {
+		t.Fatalf("findings = %+v", res.Findings)
+	}
+	if findings.ExitCode(res.Findings, findings.FailOnBlocking) != 1 {
+		t.Fatalf("a missing working-tree file must fail lint: %+v", res.Findings)
+	}
+}
+
 func TestLayoutPrefix(t *testing.T) {
 	for layout, want := range map[string]string{
 		"nomothetes/{cluster}/{namespace}/{kind}-{name}.yaml":    "nomothetes/",
