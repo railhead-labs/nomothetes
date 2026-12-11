@@ -24,7 +24,6 @@ const (
 	reasonTetragon      = "change to a Tetragon policy with enforcement actions"
 	reasonDenyOrL7First = "the first resource holds deny rules or L7 rules"
 	reasonDenyOrL7      = "deny rules or L7 rules are added, changed or removed"
-	reasonAnyUpdate     = "the resource changed; every update counts as Narrowing until rules are compared"
 )
 
 // tetragonEnforceActions are Tetragon's enforcement actions (design §3).
@@ -137,11 +136,12 @@ func classifyResource(b *builder, oldRes, newRes *unstructured.Unstructured) {
 	if oldRes == nil {
 		return
 	}
-	if _, err := parseRules(oldRes); err != nil {
+	oldRules, err := parseRules(oldRes)
+	if err != nil {
 		b.add(Narrowing, reasonUnparseable)
 		return
 	}
-	b.add(Narrowing, reasonAnyUpdate) // M0.05-T4 replaces this with compareRules
+	compareRules(b, oldRules, newRules)
 }
 
 // enforcing reports whether a Tetragon spec holds a matchActions entry with an
