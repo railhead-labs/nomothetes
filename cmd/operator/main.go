@@ -87,6 +87,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		logger.Error(err, "adding the readiness check failed")
 		return 1
 	}
+	if err := addInfoPublisher(mgr, cfg, *configPath, guard); err != nil {
+		logger.Error(err, "adding the nomothetes-info publisher failed")
+		return 1
+	}
 	logger.Info("starting", "version", version.Get().String(), "namespace", cfg.Namespace)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		logger.Error(err, "the manager stopped")
