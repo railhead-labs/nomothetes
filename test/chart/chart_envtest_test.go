@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -46,7 +47,9 @@ func TestMain(m *testing.M) {
 
 // applyRBAC creates or replaces the rendered ServiceAccount and RBAC
 // objects. Tests share one API server, so an earlier render's objects must
-// be overwritten, not kept.
+// be overwritten, not kept. Each object it writes is deleted when the test
+// ends, so an object only one render produces (the full render's opt-in
+// family role) never outlives its test, whatever order the tests run in.
 func applyRBAC(t *testing.T, objs []*unstructured.Unstructured) {
 	t.Helper()
 	ctx := context.Background()
@@ -56,6 +59,14 @@ func applyRBAC(t *testing.T, objs []*unstructured.Unstructured) {
 			t.Fatal(err)
 		}
 	}
+	var written []*unstructured.Unstructured
+	t.Cleanup(func() {
+		for _, obj := range written {
+			if err := k8s.Delete(context.Background(), obj); err != nil && !apierrors.IsNotFound(err) {
+				t.Errorf("delete %s %s: %v", obj.GetKind(), obj.GetName(), err)
+			}
+		}
+	})
 	for _, o := range objs {
 		switch o.GetKind() {
 		case "ServiceAccount", "ClusterRole", "ClusterRoleBinding", "Role", "RoleBinding":
@@ -75,6 +86,7 @@ func applyRBAC(t *testing.T, objs []*unstructured.Unstructured) {
 		if err != nil {
 			t.Fatalf("%s %s: %v", o.GetKind(), o.GetName(), err)
 		}
+		written = append(written, obj)
 	}
 }
 
@@ -84,23 +96,35 @@ type sarCase struct {
 	want                                 bool
 }
 
+// checkSAR asks the API server whether c.user may do what c describes. The
+// RBAC authorizer reads roles and bindings from informer caches, so a write
+// (or delete) made a moment earlier may not have reached it yet: checkSAR
+// asks again, with a fresh review, until the answer is c.want or ten
+// seconds pass, and reports the last answer only then.
 func checkSAR(t *testing.T, c sarCase) {
 	t.Helper()
-	sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-		User: c.user,
-		ResourceAttributes: &authorizationv1.ResourceAttributes{
-			Verb: c.verb, Group: c.group, Resource: c.resource, Subresource: c.sub, Namespace: c.ns, Name: c.name,
-		},
-	}}
-	if strings.HasPrefix(c.user, "system:serviceaccount:") {
-		parts := strings.Split(c.user, ":")
-		sar.Spec.Groups = []string{"system:serviceaccounts", "system:serviceaccounts:" + parts[2], "system:authenticated"}
+	var allowed bool
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+			User: c.user,
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Verb: c.verb, Group: c.group, Resource: c.resource, Subresource: c.sub, Namespace: c.ns, Name: c.name,
+			},
+		}}
+		if strings.HasPrefix(c.user, "system:serviceaccount:") {
+			parts := strings.Split(c.user, ":")
+			sar.Spec.Groups = []string{"system:serviceaccounts", "system:serviceaccounts:" + parts[2], "system:authenticated"}
+		}
+		if err := k8s.Create(context.Background(), sar); err != nil {
+			t.Fatal(err)
+		}
+		allowed = sar.Status.Allowed
+		if allowed == c.want || time.Now().After(deadline) {
+			break
+		}
 	}
-	if err := k8s.Create(context.Background(), sar); err != nil {
-		t.Fatal(err)
-	}
-	if sar.Status.Allowed != c.want {
-		t.Errorf("%s %s %s/%s/%s ns=%q name=%q: allowed=%v, want %v", c.user, c.verb, c.group, c.resource, c.sub, c.ns, c.name, sar.Status.Allowed, c.want)
+	if allowed != c.want {
+		t.Errorf("%s %s %s/%s/%s ns=%q name=%q: allowed=%v, want %v", c.user, c.verb, c.group, c.resource, c.sub, c.ns, c.name, allowed, c.want)
 	}
 }
 
@@ -108,7 +132,7 @@ const operatorSA = "system:serviceaccount:nomothetes-system:nomothetes-operator"
 
 func TestRenderedOperatorRBAC(t *testing.T) {
 	applyRBAC(t, mustRender(t))
-	for _, c := range []sarCase{
+	cases := []sarCase{
 		{operatorSA, "create", "cilium.io", "ciliumnetworkpolicies", "", "shop", "", true},
 		{operatorSA, "update", "cilium.io", "ciliumnetworkpolicies", "", "shop", "web", true},
 		{operatorSA, "patch", "cilium.io", "ciliumnetworkpolicies", "", "shop", "web", false},
@@ -128,8 +152,17 @@ func TestRenderedOperatorRBAC(t *testing.T) {
 		{operatorSA, "create", "", "pods", "exec", "kube-system", "cilium-x", false},
 		{operatorSA, "get", "", "pods", "proxy", "kube-system", "cilium-x", false},
 		{operatorSA, "list", "", "pods", "", "", "", false},
-	} {
-		checkSAR(t, c)
+	}
+	// Allowed cases first. Between them they use each of the operator's
+	// bindings in this render, so once they pass the authorizer has seen
+	// all of them, and a refused case cannot pass only because a wrong
+	// grant in one of them has not reached the authorizer yet.
+	for _, want := range []bool{true, false} {
+		for _, c := range cases {
+			if c.want == want {
+				checkSAR(t, c)
+			}
+		}
 	}
 }
 
@@ -163,6 +196,13 @@ func TestRenderedUserRoles(t *testing.T) {
 			"subjects": []any{map[string]any{"kind": "User", "apiGroup": "rbac.authorization.k8s.io", "name": "pam"}},
 		}},
 	}
+	t.Cleanup(func() {
+		for _, b := range bind {
+			if err := k8s.Delete(context.Background(), b); err != nil && !apierrors.IsNotFound(err) {
+				t.Errorf("delete %s %s: %v", b.GetObjectKind().GroupVersionKind().Kind, b.GetName(), err)
+			}
+		}
+	})
 	for _, b := range bind {
 		if err := k8s.Create(ctx, b); err != nil {
 			t.Fatal(err)
@@ -193,9 +233,19 @@ func TestDeploymentPassesRestrictedPodSecurity(t *testing.T) {
 		"pod-security.kubernetes.io/enforce":         "restricted",
 		"pod-security.kubernetes.io/enforce-version": "latest",
 	}}}
-	if err := k8s.Create(ctx, ns); err != nil {
+	// envtest runs no namespace controller, so a namespace is never deleted:
+	// a second run in the same process reuses it.
+	if err := k8s.Create(ctx, ns); err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		for _, name := range []string{"operator", "operator-bad"} {
+			p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns.Name}}
+			if err := k8s.Delete(context.Background(), p); err != nil && !apierrors.IsNotFound(err) {
+				t.Errorf("delete pod %s: %v", name, err)
+			}
+		}
+	})
 	tmpl := deployment(t, mustRender(t)).Spec.Template
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "operator", Namespace: ns.Name, Labels: tmpl.Labels}, Spec: tmpl.Spec}
 	if err := k8s.Create(ctx, pod.DeepCopy()); err != nil {
