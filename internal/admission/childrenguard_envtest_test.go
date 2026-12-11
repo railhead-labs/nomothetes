@@ -50,6 +50,9 @@ func TestChildrenGuardOperator(t *testing.T) {
 	get(t, live)
 	live.Object["spec"] = map[string]any{"endpointSelector": map[string]any{}, "egress": []any{map[string]any{}}}
 	mustAllow(t, op.Update(ctx, live))
+	moved := childOf(ownerMP(t, nsShop, "owner-a2"), "owner-a-nmt-c111111")
+	moved.SetResourceVersion(live.GetResourceVersion())
+	mustDeny(t, op.Update(ctx, moved), PolicyChildrenGuard, "may update only its own children")
 
 	// Not someone else's object, and not a re-parenting.
 	stranger := cnpObject(nsShop, "stranger", nil)
