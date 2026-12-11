@@ -44,6 +44,10 @@ generate: $(CONTROLLER_GEN) ## Generate deepcopy code for api/.
 manifests: $(CONTROLLER_GEN) ## Generate CRDs into config/crd/bases.
 	$(CONTROLLER_GEN) crd paths=./api/... output:crd:artifacts:config=config/crd/bases
 
+.PHONY: bundles
+bundles: manifests ## Copy the generated CRDs into internal/bundles (lint embeds them).
+	cp config/crd/bases/policy.nomothetes.io_managedpolicies.yaml config/crd/bases/policy.nomothetes.io_clustermanagedpolicies.yaml internal/bundles/crds/nomothetes/
+
 .PHONY: verify-generated
 verify-generated: generate manifests ## Fail if generated files are stale (needs git).
 	git diff --exit-code -- api config/crd
