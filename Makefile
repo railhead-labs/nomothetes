@@ -117,3 +117,7 @@ chart: manifests ## Regenerate the chart's CRD, admission and family RBAC templa
 chart-test: ## helm lint plus the chart tests (needs helm 3.19+ on PATH).
 	helm lint --strict charts/nomothetes --namespace nomothetes-system
 	NOMO_REQUIRE_HELM=1 go test -count=1 ./test/chart/ ./internal/chartgen/
+
+.PHONY: docker-build
+docker-build: ## Build the operator image as $(IMG).
+	docker build -t $(IMG) --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) .
