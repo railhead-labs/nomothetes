@@ -97,6 +97,9 @@ type Info struct {
 	Families            []string     `json:"families"`            // enabled kinds.Family values
 	Cilium              Cilium       `json:"cilium"`
 	Capabilities        Capabilities `json:"capabilities"`
+	// QueryAPIExposure says whether the operator's own CNP restricts the
+	// query API port (design §5). Added by M0.04.
+	QueryAPIExposure Exposure `json:"queryApiExposure"`
 }
 
 // ToConfigMap returns the ConfigMap holding i.
