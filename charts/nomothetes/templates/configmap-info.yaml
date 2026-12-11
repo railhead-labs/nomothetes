@@ -1,0 +1,10 @@
+# The operator leader writes key info.json at most once a minute. The chart
+# creates the object because RBAC cannot limit create by name. It carries no
+# data: a data key here would be reset by every helm upgrade.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nomothetes-info
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nomothetes.labels" . | nindent 4 }}

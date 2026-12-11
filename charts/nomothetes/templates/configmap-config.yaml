@@ -1,0 +1,31 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nomothetes-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nomothetes.labels" . | nindent 4 }}
+data:
+  # internal/opconfig parses this strictly: every key must be a known field.
+  config.yaml: |
+    namespace: {{ .Release.Namespace }}
+    kinds:
+      ciliumNamespaced: {{ .Values.kinds.ciliumNamespaced }}
+      ciliumClusterwide: {{ .Values.kinds.ciliumClusterwide }}
+      tetragonNamespaced: {{ .Values.kinds.tetragonNamespaced }}
+      tetragonClusterwide: {{ .Values.kinds.tetragonClusterwide }}
+      gatewayRoutes: {{ .Values.kinds.gatewayRoutes }}
+    protectedNamespaces: {{ toJson .Values.protectedNamespaces }}
+    admissionPolicy:
+      enabled: {{ .Values.admissionPolicy.enabled }}
+      required: {{ .Values.admissionPolicy.required }}
+      gitopsAppliers: {{ toJson .Values.admissionPolicy.gitopsAppliers }}
+      systemDeleters: {{ toJson .Values.admissionPolicy.systemDeleters }}
+      breakGlassGroups: {{ toJson .Values.admissionPolicy.breakGlassGroups }}
+    cilium:
+      namespace: {{ .Values.cilium.namespace }}
+  {{- if .Values.networkPolicy.enabled }}
+  # The expected spec of CNP nomothetes-operator (nomoinfo queryApiExposure).
+  operator-networkpolicy.yaml: |
+    {{- include "nomothetes.operatorNetworkPolicySpec" . | nindent 4 }}
+  {{- end }}

@@ -1,0 +1,15 @@
+Nomothetes {{ .Chart.AppVersion }} is installed in {{ .Release.Namespace }}.
+
+Next steps:
+1. Run `nomo doctor --context <context>`.
+2. Grant roles. None is aggregated into admin, edit or view:
+   - nomothetes-view (ClusterRole) and nomothetes-view-info (Role in {{ .Release.Namespace }}): read-only, for people, CI and Claude Code.
+   - nomothetes-edit (ClusterRole, bind per namespace) or nomothetes-cluster-edit: write ManagedPolicy or ClusterManagedPolicy.
+     The authorizer VAP also requires create, update or delete on the child kind
+     (for example ciliumnetworkpolicies) in the same namespace.
+   - nomothetes-protected-override: the allow-protected annotation.
+{{- if not .Values.admissionPolicy.required }}
+
+WARNING: admissionPolicy.required is false. The operator does not check the
+VAPs, and status shows Ready reason Unguarded.
+{{- end }}

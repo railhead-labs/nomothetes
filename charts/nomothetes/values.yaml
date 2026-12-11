@@ -1,0 +1,77 @@
+# Nomothetes chart values (milestone M0). Install into namespace
+# nomothetes-system: the CLI and the user roles expect it there. The chart
+# needs Kubernetes 1.33 or later (Chart.yaml kubeVersion) and Cilium 1.18 or
+# later.
+
+image:
+  # -- Operator image repository.
+  repository: ghcr.io/nomothetes/nomothetes-operator
+  # -- Image tag. Empty means the chart's appVersion.
+  tag: ""
+  # -- Image digest (sha256:<64 hex>). When set, the image is pulled by
+  # digest and the tag is ignored. Release charts set it.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# Kind families the operator may write. Cluster-scoped families are opt-in.
+# Tetragon and Gateway route families are served from M4 and M3.
+kinds:
+  ciliumNamespaced: true
+  ciliumClusterwide: false
+  tetragonNamespaced: false
+  tetragonClusterwide: false
+  gatewayRoutes: false
+
+# Namespaces no policy may target without the allow-protected override. The
+# release namespace and cilium.namespace are always protected as well.
+protectedNamespaces:
+  - kube-system
+  - nomothetes-system
+
+admissionPolicy:
+  # -- Install the three ValidatingAdmissionPolicies and bindings.
+  enabled: true
+  # -- The operator writes nothing unless the VAPs match (GuardMissing).
+  required: true
+  # -- Usernames exempt from the applied-by check (GitOps appliers).
+  gitopsAppliers: []
+  # -- Usernames the children-guard admits for deletes and for metadata-only
+  # updates (garbage collector and namespace controller). These are the
+  # identities when kube-controller-manager runs with
+  # --use-service-account-credentials=true (kubeadm, kind, k3s).
+  systemDeleters:
+    - system:serviceaccount:kube-system:generic-garbage-collector
+    - system:serviceaccount:kube-system:namespace-controller
+  # -- Groups the children-guard exempts (break glass).
+  breakGlassGroups: []
+
+cilium:
+  # -- Namespace of the Cilium agent, operator and cilium-config.
+  namespace: kube-system
+
+# The operator's own CiliumNetworkPolicy (design section 5).
+networkPolicy:
+  enabled: true
+  # -- Who may reach the query API port (M1). Each item is {entity: <name>}
+  # or {namespace: <ns>, matchLabels: {...}}. The schema rejects the
+  # cluster, all and world entities.
+  apiSources:
+    - entity: kube-apiserver
+  # -- Who may reach the metrics port.
+  metricsSources:
+    - entity: cluster
+  # -- Hubble Relay's backend port (M1 recorder egress).
+  relayPort: 4245
+
+rbac:
+  # -- Limit ClusterRole nomothetes-protected-override to these namespaces
+  # (resourceNames). Empty grants it everywhere, which a ClusterManagedPolicy
+  # override needs.
+  protectedOverrideNamespaces: []
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
