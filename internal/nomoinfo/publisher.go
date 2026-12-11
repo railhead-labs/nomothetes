@@ -225,6 +225,11 @@ func (p *Publisher) exposure(ctx context.Context) Exposure {
 		p.o.Log.Error(err, "read operator network policy")
 		return ExposureUnknown
 	}
+	// Cilium enforces spec and every entry of specs together. The chart's
+	// copy holds spec only, so any specs list widens the policy.
+	if _, found, _ := unstructured.NestedFieldNoCopy(live.Object, "specs"); found {
+		return ExposureUnrestricted
+	}
 	liveSpec, _, _ := unstructured.NestedMap(live.Object, "spec")
 	wantHash, err1 := canon.SHA256(want)
 	liveHash, err2 := canon.SHA256(liveSpec)

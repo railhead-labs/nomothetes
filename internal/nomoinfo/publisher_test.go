@@ -193,6 +193,13 @@ func TestPublishOnceNeedsTheChartConfigMap(t *testing.T) {
 func TestExposure(t *testing.T) {
 	changed := expectedSpec()
 	changed["ingress"] = []any{map[string]any{"fromEntities": []any{"world"}}}
+	// Cilium enforces spec and every entry of specs together; the chart's
+	// copy holds spec only.
+	widenedSpecs := operatorCNP(expectedSpec(), "True")
+	widenedSpecs.Object["specs"] = []any{map[string]any{
+		"endpointSelector": map[string]any{},
+		"ingress":          []any{map[string]any{"fromEntities": []any{"world"}}},
+	}}
 	cases := map[string]struct {
 		cnp  client.Object
 		file bool
@@ -201,6 +208,7 @@ func TestExposure(t *testing.T) {
 		"restricted":      {operatorCNP(expectedSpec(), "True"), true, ExposureRestricted},
 		"invalid":         {operatorCNP(expectedSpec(), "False"), true, ExposureUnrestricted},
 		"widened":         {operatorCNP(changed, "True"), true, ExposureUnrestricted},
+		"widened specs":   {widenedSpecs, true, ExposureUnrestricted},
 		"missing CNP":     {nil, true, ExposureUnrestricted},
 		"policy disabled": {operatorCNP(expectedSpec(), "True"), false, ExposureUnrestricted},
 	}
