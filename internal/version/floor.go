@@ -9,8 +9,8 @@ import (
 // The Kubernetes floor (design §12 and §16.3 item 1): the oldest Kubernetes
 // minor Nomothetes supports. envtest runs it as EnvtestFloorVersion, the kind
 // floor profile (M0.09) on a kindest/node v1.33 image with Cilium 1.18, and
-// the DGX Spark as single-node k3s v1.33.13+k3s2 on arm64, by hand; the Spark
-// never gates CI.
+// the k3s floor host (M0.09) as single-node k3s v1.33.13+k3s2 on arm64; the
+// floor host never gates CI.
 const (
 	KubernetesFloorMajor = 1
 	KubernetesFloorMinor = 33

@@ -24,7 +24,7 @@ func TestFloorConstantsAgree(t *testing.T) {
 
 func TestParseKubernetesVersion(t *testing.T) {
 	cases := map[string][2]int{
-		"v1.33.13+k3s2":       {1, 33}, // the DGX Spark
+		"v1.33.13+k3s2":       {1, 33}, // a k3s build: the k3s floor host's
 		"v1.33.5-eks-3025e55": {1, 33},
 		"v1.33.5-gke.1080000": {1, 33},
 		"v1.36.4":             {1, 36},
@@ -46,7 +46,7 @@ func TestParseKubernetesVersion(t *testing.T) {
 
 func TestKubernetesSupported(t *testing.T) {
 	for in, want := range map[string]bool{
-		"v1.33.13+k3s2": true, // the DGX Spark
+		"v1.33.13+k3s2": true, // a k3s build: the k3s floor host's
 		"v1.33.0":       true,
 		"v1.37.0":       true,
 		"v2.0.0":        true,
