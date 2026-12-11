@@ -1,0 +1,235 @@
+package nomoinfo
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/nomothetes/nomothetes/internal/opconfig"
+)
+
+var testNow = time.Date(2026, 12, 1, 10, 0, 30, 0, time.UTC)
+
+const cnpSpecYAML = `endpointSelector:
+  matchLabels:
+    app.kubernetes.io/name: nomothetes
+ingress:
+- fromEntities: ["kube-apiserver"]
+  toPorts:
+  - ports:
+    - port: "8080"
+      protocol: TCP
+`
+
+// testCilium is what M0.03's Cilium facts report on a shadow-safe cluster
+// whose validator is switched off in the cilium-operator args.
+var testCilium = Cilium{
+	Version:   "1.20.5",
+	Namespace: "kube-system",
+	Config: CiliumConfig{
+		EnableNonDefaultDenyPolicies: "true",
+		EnablePolicy:                 "default",
+		ClusterName:                  "kind",
+		ValidateNetworkPolicy:        "false",
+	},
+	OperatorLeaseHeld: true,
+}
+
+func mapper(withANP bool) meta.RESTMapper {
+	anp := schema.GroupVersionKind{Group: "policy.networking.k8s.io", Version: "v1alpha1", Kind: "AdminNetworkPolicy"}
+	m := meta.NewDefaultRESTMapper([]schema.GroupVersion{anp.GroupVersion()})
+	m.Add(cnpGVK, meta.RESTScopeNamespace)
+	m.Add(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, meta.RESTScopeNamespace)
+	m.Add(schema.GroupVersionKind{Version: "v1", Kind: "Namespace"}, meta.RESTScopeRoot)
+	if withANP {
+		m.Add(anp, meta.RESTScopeRoot)
+	}
+	return m
+}
+
+func operatorCNP(spec map[string]any, valid string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": OperatorNetworkPolicyName, "namespace": "nomothetes-system"},
+		"spec":     spec,
+		"status":   map[string]any{"conditions": []any{map[string]any{"type": "Valid", "status": valid}}},
+	}}
+	u.SetGroupVersionKind(cnpGVK)
+	return u
+}
+
+func clusterObjects() []client.Object {
+	return []client.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "ks-uid"}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: Name, Namespace: "nomothetes-system"}},
+	}
+}
+
+func newTestPublisher(t *testing.T, objs []client.Object, withANP bool, cnpFile string) (*Publisher, client.Client) {
+	t.Helper()
+	s := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithRESTMapper(mapper(withANP)).WithObjects(objs...).Build()
+	p := NewPublisher(PublisherOptions{
+		Client: c, Reader: c, Mapper: mapper(withANP), Config: opconfig.Default(),
+		Guard:                     func(context.Context) (Guard, error) { return Guard{State: GuardGuarded}, nil },
+		Cilium:                    func(context.Context) (Cilium, error) { return testCilium, nil },
+		OperatorVersion:           "v0.0.1",
+		ExpectedNetworkPolicyPath: cnpFile,
+		Now:                       func() time.Time { return testNow },
+	})
+	return p, c
+}
+
+func writeExpected(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), OperatorNetworkPolicyKey)
+	if err := os.WriteFile(p, []byte(cnpSpecYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func expectedSpec() map[string]any {
+	return map[string]any{
+		"endpointSelector": map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": "nomothetes"}},
+		"ingress": []any{map[string]any{
+			"fromEntities": []any{"kube-apiserver"},
+			"toPorts":      []any{map[string]any{"ports": []any{map[string]any{"port": "8080", "protocol": "TCP"}}}},
+		}},
+	}
+}
+
+func TestPublishOnceWritesInfo(t *testing.T) {
+	objs := append(clusterObjects(), operatorCNP(expectedSpec(), "True"))
+	p, c := newTestPublisher(t, objs, true, writeExpected(t))
+	if err := p.PublishOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cm := &corev1.ConfigMap{}
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "nomothetes-system", Name: Name}, cm); err != nil {
+		t.Fatal(err)
+	}
+	info, err := FromConfigMap(cm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch {
+	case info.ClusterUID != "ks-uid", info.OperatorVersion != "v0.0.1", !info.UpdatedAt.Equal(testNow.Truncate(time.Second)):
+		t.Fatalf("identity fields: %+v", info)
+	case info.Guard.State != GuardGuarded:
+		t.Fatalf("guard: %+v", info.Guard)
+	case !slices.Equal(info.ProtectedNamespaces, []string{"kube-system", "nomothetes-system"}) || !slices.Equal(info.Families, []string{"ciliumNamespaced"}):
+		t.Fatalf("config fields: %+v", info)
+	case info.Cilium != testCilium:
+		t.Fatalf("cilium = %+v, want %+v", info.Cilium, testCilium)
+	case !info.Capabilities.NetworkPolicyAPIPresent || info.Capabilities.VisibilityTested:
+		t.Fatalf("capabilities: %+v", info.Capabilities)
+	case info.QueryAPIExposure != ExposureRestricted:
+		t.Fatalf("exposure = %s", info.QueryAPIExposure)
+	}
+}
+
+func TestCollectWithNothingToRead(t *testing.T) {
+	objs := []client.Object{&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: Name, Namespace: "nomothetes-system"}}}
+	p, _ := newTestPublisher(t, objs, false, filepath.Join(t.TempDir(), "absent"))
+	p.o.Cilium = nil
+	info := p.Collect(context.Background())
+	if info.ClusterUID != "" || info.Cilium.Version != "unknown" || info.Cilium.Namespace != "kube-system" || info.Cilium.OperatorLeaseHeld ||
+		info.Cilium.Config.ShadowSafe() || info.Capabilities.NetworkPolicyAPIPresent || info.QueryAPIExposure != ExposureUnrestricted {
+		t.Fatalf("Collect on an empty cluster = %+v", info)
+	}
+}
+
+// A Cilium read error is logged; the conservative facts are still published.
+func TestCiliumErrorStillPublishes(t *testing.T) {
+	p, _ := newTestPublisher(t, clusterObjects(), false, "")
+	p.o.Cilium = func(context.Context) (Cilium, error) {
+		return Cilium{Version: "unknown", Namespace: "kube-system"}, errors.New("forbidden")
+	}
+	if err := p.PublishOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Collect(context.Background()).Cilium; got.Version != "unknown" || got.OperatorLeaseHeld {
+		t.Fatalf("cilium = %+v", got)
+	}
+}
+
+func TestVisibilityTestedFollowsTheCiliumMinor(t *testing.T) {
+	VisibilityTested[20] = true
+	t.Cleanup(func() { delete(VisibilityTested, 20) })
+	p, _ := newTestPublisher(t, clusterObjects(), false, "")
+	if !p.Collect(context.Background()).Capabilities.VisibilityTested {
+		t.Fatal("Cilium 1.20 is marked tested")
+	}
+	p.o.Cilium = nil
+	if p.Collect(context.Background()).Capabilities.VisibilityTested {
+		t.Fatal("an unknown Cilium version is never tested")
+	}
+}
+
+func TestPublishOnceNeedsTheChartConfigMap(t *testing.T) {
+	p, _ := newTestPublisher(t, nil, false, "")
+	if err := p.PublishOnce(context.Background()); err == nil {
+		t.Fatal("PublishOnce must fail when nomothetes-info does not exist (it never creates it)")
+	}
+}
+
+func TestExposure(t *testing.T) {
+	changed := expectedSpec()
+	changed["ingress"] = []any{map[string]any{"fromEntities": []any{"world"}}}
+	cases := map[string]struct {
+		cnp  client.Object
+		file bool
+		want Exposure
+	}{
+		"restricted":      {operatorCNP(expectedSpec(), "True"), true, ExposureRestricted},
+		"invalid":         {operatorCNP(expectedSpec(), "False"), true, ExposureUnrestricted},
+		"widened":         {operatorCNP(changed, "True"), true, ExposureUnrestricted},
+		"missing CNP":     {nil, true, ExposureUnrestricted},
+		"policy disabled": {operatorCNP(expectedSpec(), "True"), false, ExposureUnrestricted},
+	}
+	for name, c := range cases {
+		objs := clusterObjects()
+		if c.cnp != nil {
+			objs = append(objs, c.cnp)
+		}
+		file := filepath.Join(t.TempDir(), "absent")
+		if c.file {
+			file = writeExpected(t)
+		}
+		p, _ := newTestPublisher(t, objs, false, file)
+		if got := p.exposure(context.Background()); got != c.want {
+			t.Errorf("%s: exposure = %s, want %s", name, got, c.want)
+		}
+	}
+}
+
+func TestGuardFailureIsMissing(t *testing.T) {
+	p, _ := newTestPublisher(t, clusterObjects(), false, "")
+	p.o.Guard = func(context.Context) (Guard, error) { return Guard{}, errors.New("boom") }
+	if g := p.guard(context.Background()); g.State != GuardMissing {
+		t.Fatalf("guard = %+v", g)
+	}
+}
+
+func TestPublisherRunsOnTheLeaderOnly(t *testing.T) {
+	if !NewPublisher(PublisherOptions{}).NeedLeaderElection() {
+		t.Fatal("the publisher must need leader election")
+	}
+}
