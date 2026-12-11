@@ -38,6 +38,33 @@ func TestFullConfig(t *testing.T) {
 	}
 }
 
+// opconfig parses config.yaml as YAML 1.1, where names the schema accepts,
+// such as on, null, 1234, 0x1f or 1e3, read as a bool, null or number unless
+// they are quoted. Each parses back as the same string, and the Role and
+// RoleBinding in the Cilium namespace keep it as their namespace.
+func TestConfigNamesStayStrings(t *testing.T) {
+	for _, s := range []string{"on", "yes", "null", "1234", "0x1f", "1e3"} {
+		objs := mustRender(t,
+			"--set-string", "cilium.namespace="+s,
+			"--set-string", "protectedNamespaces[0]="+s,
+			"--set-string", "admissionPolicy.gitopsAppliers[0]="+s,
+			"--set-string", "admissionPolicy.systemDeleters[0]="+s,
+			"--set-string", "admissionPolicy.breakGlassGroups[0]="+s,
+		)
+		cfg := renderedConfig(t, objs)
+		ap := cfg.AdmissionPolicy
+		if cfg.Cilium.Namespace != s || cfg.ProtectedNamespaces[0] != s ||
+			ap.GitOpsAppliers[0] != s || ap.SystemDeleters[0] != s || ap.BreakGlassGroups[0] != s {
+			t.Errorf("%s: config.yaml parses as %+v", s, cfg)
+		}
+		for _, kind := range []string{"Role", "RoleBinding"} {
+			if got := mustFind(t, objs, kind, "nomothetes-operator-cilium").GetNamespace(); got != s {
+				t.Errorf("%s: %s nomothetes-operator-cilium has namespace %q", s, kind, got)
+			}
+		}
+	}
+}
+
 // The chart renders exactly the VAPs the operator's guard expects for the
 // configuration the chart renders. This is what keeps them from drifting.
 func TestRenderedVAPsMatchTheOperator(t *testing.T) {

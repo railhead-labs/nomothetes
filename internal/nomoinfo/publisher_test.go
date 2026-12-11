@@ -222,9 +222,66 @@ func TestExposure(t *testing.T) {
 			file = writeExpected(t)
 		}
 		p, _ := newTestPublisher(t, objs, false, file)
-		if got := p.exposure(context.Background()); got != c.want {
+		if got := p.exposure(context.Background(), "default"); got != c.want {
 			t.Errorf("%s: exposure = %s, want %s", name, got, c.want)
 		}
+	}
+}
+
+// cilium-config enable-policy decides whether Cilium enforces the CNP at all.
+// Cilium 1.18.17 trims and lowercases the value and knows default (also when
+// the key is absent), always and never (pkg/option/config.go,
+// pkg/option/runtime_options.go). never enforces nothing; a value Cilium does
+// not know is Unknown where the CNP alone would be Restricted.
+func TestExposureFollowsEnablePolicy(t *testing.T) {
+	cases := map[string]Exposure{
+		"":         ExposureRestricted,
+		"default":  ExposureRestricted,
+		"always":   ExposureRestricted,
+		"Always":   ExposureRestricted,
+		"never":    ExposureUnrestricted,
+		"NEVER":    ExposureUnrestricted,
+		" never\n": ExposureUnrestricted,
+		"false":    ExposureUnknown,
+		"disabled": ExposureUnknown,
+		"never ok": ExposureUnknown,
+	}
+	for value, want := range cases {
+		objs := append(clusterObjects(), operatorCNP(expectedSpec(), "True"))
+		p, _ := newTestPublisher(t, objs, false, writeExpected(t))
+		if got := p.exposure(context.Background(), value); got != want {
+			t.Errorf("enable-policy %q: exposure = %s, want %s", value, got, want)
+		}
+	}
+}
+
+// never is Unrestricted even where the CNP check would be Unknown; a value
+// Cilium does not know does not turn a CNP that restricts nothing into
+// Unknown.
+func TestExposureEnablePolicyAndTheCNPRules(t *testing.T) {
+	unreadable := filepath.Join(t.TempDir(), "dir")
+	if err := os.Mkdir(unreadable, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := newTestPublisher(t, clusterObjects(), false, unreadable)
+	if got := p.exposure(context.Background(), "never"); got != ExposureUnrestricted {
+		t.Errorf("never with an unreadable expected spec: exposure = %s, want %s", got, ExposureUnrestricted)
+	}
+	p, _ = newTestPublisher(t, clusterObjects(), false, writeExpected(t))
+	if got := p.exposure(context.Background(), "disabled"); got != ExposureUnrestricted {
+		t.Errorf("unknown value without the CNP: exposure = %s, want %s", got, ExposureUnrestricted)
+	}
+}
+
+// Collect passes the enable-policy it published to the exposure check.
+func TestCollectExposureUsesEnablePolicy(t *testing.T) {
+	objs := append(clusterObjects(), operatorCNP(expectedSpec(), "True"))
+	p, _ := newTestPublisher(t, objs, false, writeExpected(t))
+	c := testCilium
+	c.Config.EnablePolicy = "never"
+	p.o.Cilium = func(context.Context) (Cilium, error) { return c, nil }
+	if got := p.Collect(context.Background()).QueryAPIExposure; got != ExposureUnrestricted {
+		t.Fatalf("enable-policy never: exposure = %s, want %s", got, ExposureUnrestricted)
 	}
 }
 

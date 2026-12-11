@@ -35,7 +35,10 @@ func Compare(want Expected, livePolicy *admissionregistrationv1.ValidatingAdmiss
 		if !equality.Semantic.DeepEqual(defaulted(ls.MatchConstraints), defaulted(ws.MatchConstraints)) {
 			add("policy.matchConstraints", "differs")
 		}
-		if celHash(ls) != celHash(ws) {
+		// A hash that cannot be computed is a mismatch (fail closed).
+		liveHash, liveErr := celHash(ls)
+		wantHash, wantErr := celHash(ws)
+		if liveErr != nil || wantErr != nil || liveHash != wantHash {
 			add("policy.celHash", "differs")
 		}
 	}
@@ -86,6 +89,9 @@ func defaulted(m *admissionregistrationv1.MatchResources) *admissionregistration
 	return c
 }
 
+// celSHA256 is canon.SHA256. Tests replace it to inject a hashing failure.
+var celSHA256 = canon.SHA256
+
 type celExpr struct {
 	Name       string `json:"name,omitempty"`
 	Expression string `json:"expression"`
@@ -93,8 +99,9 @@ type celExpr struct {
 
 // celHash is the canonical sha256 of every CEL expression in spec: match
 // conditions and variables with their names, validations with their
-// expression and messageExpression, in order.
-func celHash(spec admissionregistrationv1.ValidatingAdmissionPolicySpec) string {
+// expression and messageExpression, in order. Compare counts an error as a
+// mismatch.
+func celHash(spec admissionregistrationv1.ValidatingAdmissionPolicySpec) (string, error) {
 	var mc, vars, vals []celExpr
 	for _, c := range spec.MatchConditions {
 		mc = append(mc, celExpr{Name: c.Name, Expression: c.Expression})
@@ -105,9 +112,5 @@ func celHash(spec admissionregistrationv1.ValidatingAdmissionPolicySpec) string 
 	for _, x := range spec.Validations {
 		vals = append(vals, celExpr{Expression: x.Expression}, celExpr{Name: "messageExpression", Expression: x.MessageExpression})
 	}
-	h, err := canon.SHA256(map[string]any{"matchConditions": mc, "variables": vars, "validations": vals})
-	if err != nil {
-		return "error"
-	}
-	return h
+	return celSHA256(map[string]any{"matchConditions": mc, "variables": vars, "validations": vals})
 }

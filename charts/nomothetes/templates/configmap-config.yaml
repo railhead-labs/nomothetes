@@ -8,7 +8,7 @@ metadata:
 data:
   # internal/opconfig parses this strictly: every key must be a known field.
   config.yaml: |
-    namespace: {{ .Release.Namespace }}
+    namespace: {{ .Release.Namespace | quote }}
     kinds:
       ciliumNamespaced: {{ .Values.kinds.ciliumNamespaced }}
       ciliumClusterwide: {{ .Values.kinds.ciliumClusterwide }}
@@ -23,7 +23,7 @@ data:
       systemDeleters: {{ toJson .Values.admissionPolicy.systemDeleters }}
       breakGlassGroups: {{ toJson .Values.admissionPolicy.breakGlassGroups }}
     cilium:
-      namespace: {{ .Values.cilium.namespace }}
+      namespace: {{ .Values.cilium.namespace | quote }}
   {{- if .Values.networkPolicy.enabled }}
   # The expected spec of CNP nomothetes-operator (nomoinfo queryApiExposure).
   operator-networkpolicy.yaml: |

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -137,7 +138,7 @@ func (p *Publisher) Collect(ctx context.Context) *Info {
 		NetworkPolicyAPIPresent: p.networkPolicyAPIPresent(),
 		VisibilityTested:        VisibilityTested[CiliumMinor(info.Cilium.Version)],
 	}
-	info.QueryAPIExposure = p.exposure(ctx)
+	info.QueryAPIExposure = p.exposure(ctx, info.Cilium.Config.EnablePolicy)
 	return info
 }
 
@@ -201,7 +202,29 @@ func (p *Publisher) networkPolicyAPIPresent() bool {
 
 var cnpGVK = schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"}
 
-func (p *Publisher) exposure(ctx context.Context) Exposure {
+// exposure reports QueryAPIExposure (design §5). enablePolicy is
+// cilium-config's enable-policy. Cilium 1.18.17 trims and lowercases it
+// (pkg/option/config.go: ReadDirConfig and c.EnablePolicy =
+// strings.ToLower(...)) and knows "default", "always" and "never"
+// (pkg/option/runtime_options.go); "default" is also the flag default when
+// the key is absent (daemon/cmd/daemon_main.go). With "never" Cilium enforces
+// no policy, so the port is Unrestricted whatever the CNP says. Any other
+// value is Unknown where the CNP would make it Restricted: Cilium 1.18.17 does
+// not refuse it at start-up, and the operator cannot tell how it is enforced.
+//
+// Known limit, for M1: Restricted proves less than it says. Cilium unions the
+// allow rules of every policy that selects the operator pod: other CNPs in
+// the operator namespace, any CCNP, and a Kubernetes NetworkPolicy while
+// enable-k8s-networkpolicy is on. Comparing the one named CNP therefore
+// cannot prove that the query API port is restricted. enable-policy is also
+// read from cilium-config only: a cilium-agent flag or CILIUM_ENABLE_POLICY
+// that overrides it is not seen, and an unreadable cilium-config reads as one
+// without the key.
+func (p *Publisher) exposure(ctx context.Context, enablePolicy string) Exposure {
+	mode := strings.ToLower(strings.TrimSpace(enablePolicy))
+	if mode == "never" {
+		return ExposureUnrestricted
+	}
 	data, err := os.ReadFile(p.o.ExpectedNetworkPolicyPath)
 	if errors.Is(err, os.ErrNotExist) || p.o.ExpectedNetworkPolicyPath == "" {
 		return ExposureUnrestricted
@@ -236,7 +259,11 @@ func (p *Publisher) exposure(ctx context.Context) Exposure {
 	if err1 != nil || err2 != nil || wantHash != liveHash || !validTrue(live) {
 		return ExposureUnrestricted
 	}
-	return ExposureRestricted
+	switch mode {
+	case "", "default", "always":
+		return ExposureRestricted
+	}
+	return ExposureUnknown
 }
 
 // validTrue reports whether Cilium's Valid condition is True.

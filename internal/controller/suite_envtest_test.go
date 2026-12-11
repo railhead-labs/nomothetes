@@ -60,18 +60,6 @@ const (
 	ciliumNS  = "kube-system"
 )
 
-// testProtected stands in for admission.CheckProtected (M0.04) with the MP
-// rule of design §3: a protected namespace needs allow-protected: "true".
-func testProtected(p v1alpha1.PolicyObject, _ *render.Result, cfg *opconfig.Config) admission.ProtectedDecision {
-	if p.ClusterScoped() || !cfg.IsProtected(p.GetNamespace()) {
-		return admission.ProtectedDecision{Allowed: true}
-	}
-	if p.GetAnnotations()[v1alpha1.AnnotationAllowProtected] == "true" {
-		return admission.ProtectedDecision{Protected: true, Allowed: true, Message: "override set"}
-	}
-	return admission.ProtectedDecision{Protected: true, Message: "namespace " + p.GetNamespace() + " is protected; set " + v1alpha1.AnnotationAllowProtected + ": \"true\""}
-}
-
 func setGuard(state nomoinfo.GuardState, mismatches ...admission.Mismatch) {
 	guardState.Store(&admission.GuardResult{State: state, Mismatches: mismatches})
 }
@@ -117,6 +105,11 @@ func runSuite(m *testing.M) int {
 	restCfg, err = testEnv.Start()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "envtest start:", err)
+		// Start can fail after the control plane is up (for example when it
+		// installs the CRDs), and it does not stop it then.
+		if err := testEnv.Stop(); err != nil {
+			fmt.Fprintln(os.Stderr, "envtest stop:", err)
+		}
 		return 1
 	}
 	defer func() {
@@ -159,7 +152,7 @@ func runSuite(m *testing.M) int {
 		Guard: admission.GuardFunc(func(context.Context) (admission.GuardResult, error) {
 			return *guardState.Load(), nil
 		}),
-		Protected:    testProtected,
+		Protected:    admission.CheckProtected,
 		Facts:        NewCiliumFacts(faultyReader{mgr.GetAPIReader()}, ciliumNS, 0),
 		PollInterval: 200 * time.Millisecond,
 		KindCacheTTL: -1,

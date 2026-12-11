@@ -28,16 +28,21 @@ func TestMain(m *testing.M) {
 	cfg, err := env.Start()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "envtest start:", err)
+		// Start can fail after the control plane is up (for example while
+		// it waits for the default namespace), and it does not stop it then.
+		_ = env.Stop()
 		os.Exit(1)
 	}
 	s := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(s); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		_ = env.Stop()
 		os.Exit(1)
 	}
 	k8s, err = client.New(cfg, client.Options{Scheme: s})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		_ = env.Stop()
 		os.Exit(1)
 	}
 	code := m.Run()

@@ -100,7 +100,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: nomothetes-operator-cilium
-  namespace: {{ .Values.cilium.namespace }}
+  namespace: {{ .Values.cilium.namespace | quote }}
   labels:
     {{- include "nomothetes.labels" . | nindent 4 }}
 rules:
@@ -125,7 +125,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: nomothetes-operator-cilium
-  namespace: {{ .Values.cilium.namespace }}
+  namespace: {{ .Values.cilium.namespace | quote }}
   labels:
     {{- include "nomothetes.labels" . | nindent 4 }}
 roleRef:

@@ -19,12 +19,22 @@ type liveGuard struct {
 	err      error
 }
 
+// noConfig is the mismatch a guard without a configuration reports.
+var noConfig = Mismatch{Policy: "guard", Field: "config", Detail: "the operator has no configuration"}
+
 // NewGuard returns a Guard that reads the live objects through r. With
 // cfg.AdmissionPolicy.Required false it always returns GuardUnguarded and
-// reads nothing. r needs get on validatingadmissionpolicies and
+// reads nothing. A nil cfg fails closed: every check returns GuardMissing
+// (noConfig) and reads nothing, because nothing says whether the guard is
+// required or what to compare. r needs get on validatingadmissionpolicies and
 // validatingadmissionpolicybindings (list and watch too when r is a cache).
 func NewGuard(r client.Reader, cfg *opconfig.Config) Guard {
-	g := &liveGuard{r: r, required: cfg != nil && cfg.AdmissionPolicy.Required}
+	if cfg == nil {
+		return GuardFunc(func(context.Context) (GuardResult, error) {
+			return GuardResult{State: nomoinfo.GuardMissing, Mismatches: []Mismatch{noConfig}}, nil
+		})
+	}
+	g := &liveGuard{r: r, required: cfg.AdmissionPolicy.Required}
 	if g.required {
 		g.want, g.err = ExpectedObjects(cfg)
 	}

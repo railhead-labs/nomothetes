@@ -32,7 +32,7 @@ import (
 )
 
 // ProtectedFunc decides ProtectedNamespace. admission.CheckProtected is the
-// default; tests pass their own until M0.04 implements it.
+// default; tests may pass their own.
 type ProtectedFunc func(p v1alpha1.PolicyObject, rendered *render.Result, cfg *opconfig.Config) admission.ProtectedDecision
 
 // Reconciler reconciles one kind: ManagedPolicy or ClusterManagedPolicy.
@@ -173,14 +173,23 @@ func (r *Reconciler) reconcile(ctx context.Context, p v1alpha1.PolicyObject, now
 	// setting must be explicitly true. Here it was read: false, no key, a
 	// value that is not a boolean or no cilium-config is unsafe.
 	shadowUnsafe := res.Candidate != nil && !facts.Cilium.Config.ShadowSafe()
+	// Step 2 judges the children that will be written. When the unsafe
+	// candidate is a policy's only child, none is left, and CheckProtected
+	// counts a CMP without children as protected, which would report
+	// ProtectedNamespace instead of ShadowUnsafe. That policy is judged on
+	// its rendered candidate instead; it still writes nothing.
+	judged := res
 	if shadowUnsafe {
+		if res.Primary == nil {
+			judged = &render.Result{Owner: res.Owner, Candidate: res.Candidate}
+		}
 		res.Candidate = nil
 	}
 
 	// Step 2: validate. An allowed protected target gets the protected label
 	// on every child. The label is content, so MarkProtected also recomputes
 	// the hashes and the candidate name (M0.02 contract).
-	dec := r.protected(p, res, r.cfg)
+	dec := r.protected(p, judged, r.cfg)
 	if dec.Protected && !dec.Allowed {
 		o.applied = o.fail(condFalse(v1alpha1.ReasonProtectedNamespace, dec.Message))
 		// As for InvalidSpec: no cleanup follows, so an unsafe candidate

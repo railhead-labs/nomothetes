@@ -71,6 +71,11 @@ func runMain(m *testing.M) int {
 	adminCfg, err = testEnv.Start()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "envtest start:", err)
+		// Start can fail after the control plane is up (for example when it
+		// installs the CRDs), and it does not stop it then.
+		if err := testEnv.Stop(); err != nil {
+			fmt.Fprintln(os.Stderr, "envtest stop:", err)
+		}
 		return 1
 	}
 	defer func() {

@@ -85,6 +85,15 @@ func removeClusterPolicy(t *testing.T, name string, crds envtest.CRDInstallOptio
 	})
 }
 
+// ccnpSpec is cnpSpec("api") restricted to pods in namespace shop, so
+// admission.CheckProtected can prove that the CCNP selects no protected
+// namespace.
+func ccnpSpec() map[string]any {
+	s := cnpSpec("api")
+	s["endpointSelector"].(map[string]any)["matchLabels"].(map[string]any)["k8s:io.kubernetes.pod.namespace"] = "shop"
+	return s
+}
+
 // The CCNP CRD is not installed when the suite starts. This test runs before
 // any other CMP test and installs it. Its cleanup removes the CMP, its child
 // and the CRD again, so the test can run again in the same process.
@@ -93,7 +102,7 @@ func TestClusterPolicyKindNotServedThenServed(t *testing.T) {
 	t.Cleanup(func() { removeClusterPolicy(t, "deny-world", crds) })
 	cmp := &v1alpha1.ClusterManagedPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "deny-world"},
-		Spec:       v1alpha1.ManagedPolicySpec{Resource: raw(t, embedded("CiliumClusterwideNetworkPolicy", "deny-world", cnpSpec("api")))},
+		Spec:       v1alpha1.ManagedPolicySpec{Resource: raw(t, embedded("CiliumClusterwideNetworkPolicy", "deny-world", ccnpSpec()))},
 	}
 	if err := k8s.Create(context.Background(), cmp); err != nil {
 		t.Fatal(err)
@@ -121,6 +130,60 @@ func TestClusterPolicyKindNotServedThenServed(t *testing.T) {
 	}
 	if ref := metav1.GetControllerOf(child); ref == nil || ref.Kind != v1alpha1.KindClusterManagedPolicy || ref.UID != cmp.UID {
 		t.Fatalf("CCNP ownerReference = %+v", ref)
+	}
+}
+
+// touchCMP changes an annotation so the CMP reconciles without a generation change.
+func touchCMP(t *testing.T, name string) {
+	t.Helper()
+	eventually(t, waitShort, func() error {
+		c := getCMP(t, name)
+		if c.Annotations == nil {
+			c.Annotations = map[string]string{}
+		}
+		c.Annotations["test.nomothetes.io/touch"] = time.Now().Format(time.RFC3339Nano)
+		return k8s.Update(context.Background(), c)
+	})
+}
+
+// ShadowUnsafe for a CMP with only spec.candidate (design §16.3 item 8).
+// Dropping the unsafe candidate leaves nothing to write, and the CMP reports
+// ShadowUnsafe, not ProtectedNamespace: admission.CheckProtected counts a CMP
+// without children as protected, so it must judge the rendered candidate,
+// whose selector stays out of every protected namespace. The candidate
+// written while it was safe is deleted.
+func TestShadowUnsafeClusterPolicyWithOnlyACandidate(t *testing.T) {
+	crds := envtest.CRDInstallOptions{Paths: []string{filepath.Join("testdata", "crds-later")}, ErrorIfPathMissing: true}
+	if _, err := envtest.InstallCRDs(restCfg, crds); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { removeClusterPolicy(t, "shadow-only", crds) })
+	cmp := &v1alpha1.ClusterManagedPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "shadow-only"},
+		Spec:       v1alpha1.ManagedPolicySpec{Candidate: raw(t, embedded("CiliumClusterwideNetworkPolicy", "shadow-only", ccnpSpec()))},
+	}
+	if err := k8s.Create(context.Background(), cmp); err != nil {
+		t.Fatal(err)
+	}
+	cmp = waitCMPCondition(t, "shadow-only", v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonReady)
+	candName := ""
+	for _, c := range cmp.Status.Children {
+		if c.Role == v1alpha1.RoleCandidate {
+			candName = c.Name
+		}
+	}
+	if candName == "" {
+		t.Fatalf("no candidate recorded: %+v", cmp.Status.Children)
+	}
+	mustGetCilium(t, "", candName)
+
+	restore := setCiliumConfig(t, "enable-non-default-deny-policies", "false")
+	defer restore()
+	touchCMP(t, "shadow-only")
+	cmp = waitCMPCondition(t, "shadow-only", v1alpha1.ConditionApplied, metav1.ConditionFalse, v1alpha1.ReasonShadowUnsafe)
+	waitGone(t, "", candName)
+	if len(cmp.Status.Children) != 0 || cmp.Status.CandidateSince != nil {
+		t.Fatalf("children = %+v, candidateSince = %v; want neither", cmp.Status.Children, cmp.Status.CandidateSince)
 	}
 }
 

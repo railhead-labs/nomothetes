@@ -51,6 +51,18 @@ func TestGuardUnguardedReadsNothing(t *testing.T) {
 	}
 }
 
+// A nil configuration blocks every write, like the zero GuardResult: the
+// operator cannot tell whether the guard is required or what to compare.
+func TestGuardNilConfigIsMissing(t *testing.T) {
+	r, err := NewGuard(failingReader{}, nil).Check(context.Background())
+	if err != nil || r.State != nomoinfo.GuardMissing || !r.Blocked() {
+		t.Fatalf("Check = %+v, %v", r, err)
+	}
+	if got := r.Info().Mismatches; !slices.Equal(got, []string{"guard: config: the operator has no configuration"}) {
+		t.Fatalf("mismatches = %v", got)
+	}
+}
+
 func TestGuardGuarded(t *testing.T) {
 	cfg := opconfig.Default()
 	r, err := NewGuard(fakeReader(t, liveObjects(t, cfg, "")...), cfg).Check(context.Background())

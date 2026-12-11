@@ -1,6 +1,7 @@
 package admission
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -93,6 +94,29 @@ func TestCompareFindsEachWeakening(t *testing.T) {
 		}
 		if got := fields(Compare(w, p, b)); !slices.Equal(got, []string{want}) {
 			t.Errorf("got %v, want [%s]", got, want)
+		}
+	}
+}
+
+// A CEL hash that cannot be computed is a mismatch (fail closed): if both
+// sides failed to the same placeholder, an edited expression would compare
+// equal.
+func TestCompareHashFailureIsAMismatch(t *testing.T) {
+	w := mustExpected(t, opconfig.Default())[0]
+	orig := celSHA256
+	t.Cleanup(func() { celSHA256 = orig })
+	for name, failCall := range map[string]int{"both": 0, "live": 1, "want": 2} {
+		calls := 0
+		celSHA256 = func(v any) (string, error) {
+			calls++
+			if failCall == 0 || failCall == calls {
+				return "", errors.New("injected hash failure")
+			}
+			return orig(v)
+		}
+		got := fields(Compare(w, w.Policy.DeepCopy(), w.Binding.DeepCopy()))
+		if want := []string{"nomothetes-authorizer: policy.celHash: differs"}; !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", name, got, want)
 		}
 	}
 }
