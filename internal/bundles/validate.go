@@ -38,6 +38,7 @@ func (s *Schema) Validate(obj map[string]any) []Violation {
 	for _, p := range pruning.PruneWithOptions(o, s.structural, true, structuralschema.UnknownFieldPathOptions{TrackUnknownFieldPaths: true}) {
 		out = append(out, Violation{Path: p, Detail: "unknown field", Unknown: true})
 	}
+	structuraldefaulting.PruneNonNullableNullsWithoutDefaults(o, s.structural)
 	ferr, unknownMeta := schemaobjectmeta.CoerceWithOptions(nil, o, s.structural, true, schemaobjectmeta.CoerceOptions{ReturnUnknownFieldPaths: true})
 	for _, p := range unknownMeta {
 		out = append(out, Violation{Path: p, Detail: "unknown field", Unknown: true})

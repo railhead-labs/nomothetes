@@ -44,6 +44,31 @@ func TestValidCNPHasNoViolations(t *testing.T) {
 	}
 }
 
+// A YAML key with no value is null. The API server drops a null for a field
+// that is not nullable and has no default before it validates, so an empty
+// key is no error.
+func TestNullForNonNullableFieldIsDropped(t *testing.T) {
+	emptyKeys := map[string]string{
+		"trailing egress":      goodCNP + "  egress:\n",
+		"matchLabels no value": strings.Replace(goodCNP, "endpointSelector: {matchLabels: {app: api}}", "endpointSelector:\n    matchLabels:", 1),
+	}
+	for name, y := range emptyKeys {
+		for _, m := range CiliumMinors {
+			s, _ := For("cilium.io/v2", "CiliumNetworkPolicy", m)
+			o := obj(t, y)
+			if v := s.Validate(o); len(v) != 0 {
+				t.Errorf("%s, minor %d: %s", name, m, paths(v))
+			}
+		}
+	}
+	o := obj(t, goodCNP+"  egress:\n")
+	s, _ := For("cilium.io/v2", "CiliumNetworkPolicy", 20)
+	s.Validate(o)
+	if v, ok := o["spec"].(map[string]any)["egress"]; !ok || v != nil {
+		t.Fatal("Validate must not modify its input")
+	}
+}
+
 func TestUnknownFieldIsReported(t *testing.T) {
 	s, _ := For("cilium.io/v2", "CiliumNetworkPolicy", 20)
 	o := obj(t, strings.Replace(goodCNP, "endpointSelector", "endpointSelectr", 1))
