@@ -195,6 +195,10 @@ func TestChildrenGuardSystemDeleters(t *testing.T) {
 	mustAllow(t, gc.Patch(ctx, childOf(owner, "owner-g-nmt-cabcdef"), orphan))
 	mustAllow(t, gc.Patch(ctx, childOf(owner, "owner-g"), orphan))
 	// The orphaned child is released: its users may change or delete it.
+	released := childOf(owner, "owner-g")
+	get(t, released)
+	released.Object["spec"] = map[string]any{"endpointSelector": map[string]any{}, "ingress": []any{}}
+	mustAllow(t, as(t, userAlice).Update(ctx, released))
 	mustAllow(t, as(t, userAlice).Delete(ctx, childOf(owner, "owner-g")))
 
 	// GC may delete, but not edit the spec.
