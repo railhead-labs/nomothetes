@@ -1,0 +1,102 @@
+# User roles (design section 3). None is aggregated into admin, edit or view.
+# Bind them yourself; see NOTES.txt.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: nomothetes-view
+  labels:
+    {{- include "nomothetes.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["policy.nomothetes.io"]
+    resources: ["managedpolicies", "clustermanagedpolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumendpoints", "ciliumnetworkpolicies", "ciliumclusterwidenetworkpolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["policy.networking.k8s.io"]
+    resources: ["clusternetworkpolicies", "adminnetworkpolicies", "baselineadminnetworkpolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gatewayclasses", "gateways", "httproutes", "grpcroutes", "tcproutes", "tlsroutes", "referencegrants"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["kustomize.toolkit.fluxcd.io"]
+    resources: ["kustomizations"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["applications"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nomothetes-view-info
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nomothetes.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["nomothetes-info"]
+    verbs: ["get"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["nomothetes-operator-leader"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nomothetes-telemetry
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nomothetes.labels" . | nindent 4 }}
+rules:
+  # ProxyGet("", "nomothetes", "http", ...) asks for exactly this name.
+  - apiGroups: [""]
+    resources: ["services/proxy"]
+    resourceNames: ["nomothetes:http"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: nomothetes-edit
+  labels:
+    {{- include "nomothetes.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["policy.nomothetes.io"]
+    resources: ["managedpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: nomothetes-cluster-edit
+  labels:
+    {{- include "nomothetes.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["policy.nomothetes.io"]
+    resources: ["clustermanagedpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: nomothetes-protected-override
+  labels:
+    {{- include "nomothetes.labels" . | nindent 4 }}
+rules:
+  # A virtual resource: the authorizer VAP checks `use` on it, by namespace
+  # name for a ManagedPolicy and without a name for a ClusterManagedPolicy.
+  - apiGroups: ["policy.nomothetes.io"]
+    resources: ["protectednamespaces"]
+    verbs: ["use"]
+    {{- with .Values.rbac.protectedOverrideNamespaces }}
+    resourceNames: {{ toJson . }}
+    {{- end }}

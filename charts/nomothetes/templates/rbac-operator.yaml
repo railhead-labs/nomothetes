@@ -1,0 +1,138 @@
+# The operator's own permissions (design section 3 "RBAC"). Never Secrets,
+# exec, pods/proxy or wildcards. Kind-family write roles are in
+# rbac-operator-families.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: nomothetes-operator
+  labels:
+    {{- include "nomothetes.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["policy.nomothetes.io"]
+    resources: ["managedpolicies", "clustermanagedpolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["policy.nomothetes.io"]
+    resources: ["managedpolicies/status", "clustermanagedpolicies/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["policy.nomothetes.io"]
+    resources: ["managedpolicies/finalizers", "clustermanagedpolicies/finalizers"]
+    verbs: ["update"]
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnetworkpolicies", "ciliumclusterwidenetworkpolicies", "ciliumendpoints"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["policy.networking.k8s.io"]
+    resources: ["clusternetworkpolicies", "adminnetworkpolicies", "baselineadminnetworkpolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["kube-system"]
+    verbs: ["get"]
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["", "events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["selfsubjectaccessreviews"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: nomothetes-operator
+  labels:
+    {{- include "nomothetes.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: nomothetes-operator
+subjects:
+  - kind: ServiceAccount
+    name: nomothetes-operator
+    namespace: {{ .Release.Namespace }}
+---
+# In the operator namespace: the leader Lease and nomothetes-info.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nomothetes-operator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nomothetes.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["nomothetes-operator-leader"]
+    verbs: ["get", "update"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["nomothetes-info"]
+    verbs: ["get", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nomothetes-operator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nomothetes.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: nomothetes-operator
+subjects:
+  - kind: ServiceAccount
+    name: nomothetes-operator
+    namespace: {{ .Release.Namespace }}
+---
+# In the Cilium namespace: named objects only, read with an uncached client.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nomothetes-operator-cilium
+  namespace: {{ .Values.cilium.namespace }}
+  labels:
+    {{- include "nomothetes.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["cilium-config"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["daemonsets"]
+    resourceNames: ["cilium"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["cilium-operator"]
+    verbs: ["get"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["cilium-operator-resource-lock"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nomothetes-operator-cilium
+  namespace: {{ .Values.cilium.namespace }}
+  labels:
+    {{- include "nomothetes.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: nomothetes-operator-cilium
+subjects:
+  - kind: ServiceAccount
+    name: nomothetes-operator
+    namespace: {{ .Release.Namespace }}
