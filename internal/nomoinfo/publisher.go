@@ -32,7 +32,9 @@ type GuardFunc func(ctx context.Context) (Guard, error)
 // CiliumFunc reports the cluster's Cilium facts. cmd/operator adapts M0.03's
 // controller.CiliumFacts to it, so nomothetes-info shows exactly the facts
 // the reconciler acts on (nomoinfo cannot import controller, which imports
-// nomoinfo). On an error it still returns usable, conservative facts.
+// nomoinfo). On an error it still returns usable, conservative facts. The
+// error wraps ErrCiliumConfigNotRead when Config holds no value read from a
+// cilium-config the operator found; QueryAPIExposure is then Unknown.
 type CiliumFunc func(ctx context.Context) (Cilium, error)
 
 // PublisherOptions are the publisher's dependencies.
@@ -47,7 +49,7 @@ type PublisherOptions struct {
 	Config *opconfig.Config
 	Guard  GuardFunc
 	// Cilium reports the Cilium facts. Nil means version "unknown" and
-	// nothing else known.
+	// nothing else known, so QueryAPIExposure is Unknown.
 	Cilium CiliumFunc
 	// OperatorVersion is version.Get().Version.
 	OperatorVersion string
@@ -132,13 +134,19 @@ func (p *Publisher) Collect(ctx context.Context) *Info {
 		Guard:               p.guard(ctx),
 		ProtectedNamespaces: cfg.ProtectedSet(),
 		Families:            families,
-		Cilium:              p.cilium(ctx),
 	}
+	var configRead bool
+	info.Cilium, configRead = p.cilium(ctx)
 	info.Capabilities = Capabilities{
 		NetworkPolicyAPIPresent: p.networkPolicyAPIPresent(),
 		VisibilityTested:        VisibilityTested[CiliumMinor(info.Cilium.Version)],
 	}
-	info.QueryAPIExposure = p.exposure(ctx, info.Cilium.Config.EnablePolicy)
+	// Without an enable-policy read from a cilium-config the operator found,
+	// the operator cannot tell whether Cilium enforces the CNP at all.
+	info.QueryAPIExposure = ExposureUnknown
+	if configRead {
+		info.QueryAPIExposure = p.exposure(ctx, info.Cilium.Config.EnablePolicy)
+	}
 	return info
 }
 
@@ -166,10 +174,13 @@ func (p *Publisher) guard(ctx context.Context) Guard {
 	return g
 }
 
-func (p *Publisher) cilium(ctx context.Context) Cilium {
+// cilium returns the Cilium facts, and whether their Config was read from a
+// cilium-config the operator found: false when Options.Cilium is nil or its
+// error wraps ErrCiliumConfigNotRead.
+func (p *Publisher) cilium(ctx context.Context) (Cilium, bool) {
 	unknown := Cilium{Version: "unknown", Namespace: p.o.Config.Cilium.Namespace}
 	if p.o.Cilium == nil {
-		return unknown
+		return unknown, false
 	}
 	c, err := p.o.Cilium(ctx)
 	if err != nil {
@@ -181,7 +192,7 @@ func (p *Publisher) cilium(ctx context.Context) Cilium {
 	if c.Namespace == "" {
 		c.Namespace = unknown.Namespace
 	}
-	return c
+	return c, !errors.Is(err, ErrCiliumConfigNotRead)
 }
 
 func (p *Publisher) networkPolicyAPIPresent() bool {
@@ -202,8 +213,10 @@ func (p *Publisher) networkPolicyAPIPresent() bool {
 
 var cnpGVK = schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"}
 
-// exposure reports QueryAPIExposure (design §5). enablePolicy is
-// cilium-config's enable-policy. Cilium 1.18.17 trims and lowercases it
+// exposure reports QueryAPIExposure (design §5). enablePolicy is the
+// enable-policy of a cilium-config the operator read; Collect reports Unknown
+// without calling exposure when it has none (no Options.Cilium, or
+// ErrCiliumConfigNotRead). Cilium 1.18.17 trims and lowercases it
 // (pkg/option/config.go: ReadDirConfig and c.EnablePolicy =
 // strings.ToLower(...)) and knows "default", "always" and "never"
 // (pkg/option/runtime_options.go); "default" is also the flag default when
@@ -218,9 +231,12 @@ var cnpGVK = schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "C
 // the operator namespace, any CCNP, and a Kubernetes NetworkPolicy while
 // enable-k8s-networkpolicy is on. Comparing the one named CNP therefore
 // cannot prove that the query API port is restricted. enable-policy is also
-// read from cilium-config only: a cilium-agent flag or CILIUM_ENABLE_POLICY
-// that overrides it is not seen, and an unreadable cilium-config reads as one
-// without the key.
+// read from cilium-config only: a cilium-agent flag, CILIUM_ENABLE_POLICY, or
+// a CiliumNodeConfig that overrides it on the nodes it selects is not seen.
+// (In Cilium 1.18.17 the agent's config init container, cilium-dbg
+// build-config, reads cilium-config and then the CiliumNodeConfigs in the
+// Cilium namespace, and a later source's key replaces an earlier one's:
+// cilium-dbg/cmd/build-config.go, pkg/option/resolver/resolver.go.)
 func (p *Publisher) exposure(ctx context.Context, enablePolicy string) Exposure {
 	switch strings.ToLower(strings.TrimSpace(enablePolicy)) {
 	case "never":

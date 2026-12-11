@@ -228,9 +228,11 @@ func TestChildrenGuardReservedNamesAndTags(t *testing.T) {
 	// Every hook list of the Tetragon family counts, not only kprobes. Only
 	// TracingPolicy has a test CRD here; the check does not read the kind.
 	for _, h := range []string{"tracepoints", "lsmhooks", "uprobes", "usdts"} {
-		hooked := tp.DeepCopy()
-		hooked.Object["spec"] = map[string]any{h: []any{map[string]any{"tags": []any{"nmt:0f3c"}}}}
-		mustDeny(t, admin.Create(ctx, hooked), PolicyChildrenGuard, msg)
+		t.Run(h, func(t *testing.T) {
+			hooked := tp.DeepCopy()
+			hooked.Object["spec"] = map[string]any{h: []any{map[string]any{"tags": []any{"nmt:0f3c"}}}}
+			mustDeny(t, admin.Create(ctx, hooked), PolicyChildrenGuard, msg)
+		})
 	}
 	tp.Object["spec"].(map[string]any)["kprobes"].([]any)[0].(map[string]any)["tags"] = []any{"observability"}
 	mustAllow(t, admin.Create(ctx, tp))

@@ -1,7 +1,10 @@
 package chart
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
@@ -70,6 +73,39 @@ func TestConfigNamesStayStrings(t *testing.T) {
 			if got := mustFind(t, objs, kind, "nomothetes-operator-cilium").GetNamespace(); got != s {
 				t.Errorf("%s: %s nomothetes-operator-cilium has namespace %q", s, kind, got)
 			}
+		}
+	}
+}
+
+// config.yaml quotes the release namespace, so a name YAML 1.1 would retype
+// (on, or digits only) reaches the operator as the same string. The chart
+// refuses every release namespace but nomothetes-system, so this renders a
+// copy of the chart without that guard.
+func TestConfigReleaseNamespaceStaysAString(t *testing.T) {
+	requireHelm(t)
+	dir := filepath.Join(t.TempDir(), "nomothetes")
+	if err := os.CopyFS(dir, os.DirFS(chartDir)); err != nil {
+		t.Fatal(err)
+	}
+	helpers := filepath.Join(dir, "templates", "_helpers.tpl")
+	data, err := os.ReadFile(helpers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const guard = `{{- fail "install the nomothetes chart in namespace nomothetes-system (helm install -n nomothetes-system)" -}}`
+	if strings.Count(string(data), guard) != 1 {
+		t.Fatalf("%s no longer holds the namespace guard this test removes", helpers)
+	}
+	if err := os.WriteFile(helpers, []byte(strings.Replace(string(data), guard, "", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, ns := range []string{"on", "1234"} {
+		out, err := helm(t, "template", "nomothetes", dir, "--namespace", ns)
+		if err != nil {
+			t.Fatalf("helm template --namespace %s: %v", ns, err)
+		}
+		if got := renderedConfig(t, decode(t, out)).Namespace; got != ns {
+			t.Errorf("release namespace %s: config.yaml namespace parses as %q", ns, got)
 		}
 	}
 }

@@ -3,6 +3,7 @@ package nomoinfo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -151,7 +152,7 @@ func TestCollectWithNothingToRead(t *testing.T) {
 	p.o.Cilium = nil
 	info := p.Collect(context.Background())
 	if info.ClusterUID != "" || info.Cilium.Version != "unknown" || info.Cilium.Namespace != "kube-system" || info.Cilium.OperatorLeaseHeld ||
-		info.Cilium.Config.ShadowSafe() || info.Capabilities.NetworkPolicyAPIPresent || info.QueryAPIExposure != ExposureUnrestricted {
+		info.Cilium.Config.ShadowSafe() || info.Capabilities.NetworkPolicyAPIPresent || info.QueryAPIExposure != ExposureUnknown {
 		t.Fatalf("Collect on an empty cluster = %+v", info)
 	}
 }
@@ -314,6 +315,40 @@ func TestCollectExposureUsesEnablePolicy(t *testing.T) {
 	p.o.Cilium = func(context.Context) (Cilium, error) { return c, nil }
 	if got := p.Collect(context.Background()).QueryAPIExposure; got != ExposureUnrestricted {
 		t.Fatalf("enable-policy never: exposure = %s, want %s", got, ExposureUnrestricted)
+	}
+}
+
+// The exposure is Unknown whenever the operator has no enable-policy read
+// from a cilium-config it found, here with a CNP that is otherwise
+// Restricted: no Cilium facts, or an error that wraps ErrCiliumConfigNotRead
+// (cilium-config unreadable or not found). A Cilium error that leaves
+// cilium-config read, and a cilium-config without the key, keep the CNP rules.
+func TestCollectExposureNeedsEnablePolicyRead(t *testing.T) {
+	notRead := fmt.Errorf("%w from namespace kube-system", ErrCiliumConfigNotRead)
+	zeroed := Cilium{Version: "1.20.5", Namespace: "kube-system", OperatorLeaseHeld: true}
+	noKey := testCilium
+	noKey.Config.EnablePolicy = ""
+	facts := func(c Cilium, err error) CiliumFunc {
+		return func(context.Context) (Cilium, error) { return c, err }
+	}
+	cases := map[string]struct {
+		cilium CiliumFunc
+		want   Exposure
+	}{
+		"no Cilium facts":          {nil, ExposureUnknown},
+		"cilium-config unreadable": {facts(zeroed, errors.Join(errors.New(`configmaps "cilium-config" is forbidden`), notRead)), ExposureUnknown},
+		"no cilium-config":         {facts(zeroed, notRead), ExposureUnknown},
+		"last value within grace":  {facts(testCilium, errors.New("reading cilium-config (failing for 20s): timeout")), ExposureRestricted},
+		"DaemonSet unreadable":     {facts(testCilium, errors.New(`daemonsets.apps "cilium" is forbidden`)), ExposureRestricted},
+		"no enable-policy key":     {facts(noKey, nil), ExposureRestricted},
+	}
+	for name, c := range cases {
+		objs := append(clusterObjects(), operatorCNP(expectedSpec(), "True"))
+		p, _ := newTestPublisher(t, objs, false, writeExpected(t))
+		p.o.Cilium = c.cilium
+		if got := p.Collect(context.Background()).QueryAPIExposure; got != c.want {
+			t.Errorf("%s: exposure = %s, want %s", name, got, c.want)
+		}
 	}
 }
 

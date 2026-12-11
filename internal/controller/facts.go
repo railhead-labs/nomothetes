@@ -87,6 +87,9 @@ type CiliumFacts struct {
 	cached Facts
 	err    error
 	at     time.Time
+	// cachedRead says whether cached.Cilium.Config was read from a
+	// cilium-config that exists (InfoFacts).
+	cachedRead bool
 	// config is the last cilium-config read (zero when none was, or it did
 	// not exist), configValidator its validate-network-policy setting, and
 	// configFailingSince is when reads of it began to fail (zero after a
@@ -94,6 +97,10 @@ type CiliumFacts struct {
 	config             nomoinfo.CiliumConfig
 	configValidator    validatorSetting
 	configFailingSince time.Time
+	// configRead is true when config was read from a cilium-config that
+	// exists: false before the first successful read and after a read that
+	// found none. It outlives the ttl cache too.
+	configRead bool
 }
 
 // NewCiliumFacts returns a CiliumFacts for the Cilium namespace. A ttl of 0
@@ -104,25 +111,32 @@ func NewCiliumFacts(r client.Reader, namespace string, ttl time.Duration) *Ciliu
 
 // Facts implements FactsSource.
 func (c *CiliumFacts) Facts(ctx context.Context) (Facts, error) {
+	f, _, err := c.facts(ctx)
+	return f, err
+}
+
+// facts is Facts, and also says whether f.Cilium.Config was read from a
+// cilium-config that exists (InfoFacts).
+func (c *CiliumFacts) facts(ctx context.Context) (Facts, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
 	if c.ttl > 0 && !c.at.IsZero() && now.Sub(c.at) < c.ttl {
-		return c.cached, c.err
+		return c.cached, c.cachedRead, c.err
 	}
-	f, err := c.read(ctx, now)
+	f, read, err := c.read(ctx, now)
 	if err != nil && ctx.Err() != nil {
 		// The caller's context ended (cancelled, or its deadline passed):
 		// the error says nothing about the cluster, so it is not cached for
 		// the next caller (and readConfig did not count it toward
 		// ciliumConfigGrace).
-		return f, err
+		return f, read, err
 	}
-	c.cached, c.err, c.at = f, err, now
-	return f, err
+	c.cached, c.cachedRead, c.err, c.at = f, read, err, now
+	return f, read, err
 }
 
-func (c *CiliumFacts) read(ctx context.Context, now time.Time) (Facts, error) {
+func (c *CiliumFacts) read(ctx context.Context, now time.Time) (Facts, bool, error) {
 	f := Facts{Cilium: nomoinfo.Cilium{Version: "unknown", Namespace: c.namespace}}
 	var errs []error
 	get := func(name string, obj client.Object) bool {
@@ -133,7 +147,7 @@ func (c *CiliumFacts) read(ctx context.Context, now time.Time) (Facts, error) {
 		return err == nil
 	}
 
-	cfg, cfgValidator, err := c.readConfig(ctx, now)
+	cfg, cfgValidator, cfgRead, err := c.readConfig(ctx, now)
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -156,7 +170,7 @@ func (c *CiliumFacts) read(ctx context.Context, now time.Time) (Facts, error) {
 	if get(CiliumOperatorLease, lease) {
 		f.Cilium.OperatorLeaseHeld = leaseHeld(lease, now)
 	}
-	return f, errors.Join(errs...)
+	return f, cfgRead, errors.Join(errs...)
 }
 
 // readConfig reads cilium-config. ShadowSafe (M0.01-T19) is true only for an
@@ -170,37 +184,39 @@ func (c *CiliumFacts) read(ctx context.Context, now time.Time) (Facts, error) {
 // every evidence window, and the Cilium agents pick up a cilium-config change
 // only when they restart, so a short failure is no reason to delete one.
 // The second result is the validate-network-policy setting of the value
-// returned.
-func (c *CiliumFacts) readConfig(ctx context.Context, now time.Time) (nomoinfo.CiliumConfig, validatorSetting, error) {
+// returned. The third says whether that value was read from a cilium-config
+// that exists: false for NotFound, for an unreadable cilium-config, and for
+// a failure while no last value read is kept.
+func (c *CiliumFacts) readConfig(ctx context.Context, now time.Time) (nomoinfo.CiliumConfig, validatorSetting, bool, error) {
 	cm := &corev1.ConfigMap{}
 	err := c.reader.Get(ctx, types.NamespacedName{Namespace: c.namespace, Name: CiliumConfigName}, cm)
 	switch {
 	case err == nil:
-		c.config, c.configValidator = configFrom(cm.Data), validatorConfig(cm.Data)
+		c.config, c.configValidator, c.configRead = configFrom(cm.Data), validatorConfig(cm.Data), true
 	case apierrors.IsNotFound(err):
-		c.config, c.configValidator = nomoinfo.CiliumConfig{}, validatorUnset
+		c.config, c.configValidator, c.configRead = nomoinfo.CiliumConfig{}, validatorUnset, false
 	case ctx.Err() != nil:
 		// The caller's context ended, which says nothing about cilium-config:
 		// keep the last value and leave the failure clock alone. A timeout
 		// of the client itself, while the caller's context is live, is a
 		// transient failure (below).
-		return c.config, c.configValidator, fmt.Errorf("reading %s: %w", CiliumConfigName, err)
+		return c.config, c.configValidator, c.configRead, fmt.Errorf("reading %s: %w", CiliumConfigName, err)
 	default:
 		if c.configFailingSince.IsZero() {
 			c.configFailingSince = now
 		}
 		failing := now.Sub(c.configFailingSince)
 		if apierrors.IsForbidden(err) {
-			return nomoinfo.CiliumConfig{}, validatorUnset, fmt.Errorf("%w: %w", errCiliumConfigUnreadable, err)
+			return nomoinfo.CiliumConfig{}, validatorUnset, false, fmt.Errorf("%w: %w", errCiliumConfigUnreadable, err)
 		}
 		if failing > ciliumConfigGrace {
-			return nomoinfo.CiliumConfig{}, validatorUnset, fmt.Errorf("%w: reads have failed for %s: %w", errCiliumConfigUnreadable, failing.Round(time.Second), err)
+			return nomoinfo.CiliumConfig{}, validatorUnset, false, fmt.Errorf("%w: reads have failed for %s: %w", errCiliumConfigUnreadable, failing.Round(time.Second), err)
 		}
-		return c.config, c.configValidator, fmt.Errorf("reading %s (failing for %s; the last value read is kept until reads have failed for more than %s): %w",
+		return c.config, c.configValidator, c.configRead, fmt.Errorf("reading %s (failing for %s; the last value read is kept until reads have failed for more than %s): %w",
 			CiliumConfigName, failing.Round(time.Second), ciliumConfigGrace, err)
 	}
 	c.configFailingSince = time.Time{}
-	return c.config, c.configValidator, nil
+	return c.config, c.configValidator, c.configRead, nil
 }
 
 // configFrom copies the cilium-config keys the operator reads.

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"github.com/nomothetes/nomothetes/internal/admission"
@@ -24,14 +25,13 @@ const ciliumFactsTTL = 15 * time.Second
 // the --config value; the chart mounts the whole nomothetes-config ConfigMap
 // in that directory, including nomoinfo.OperatorNetworkPolicyKey.
 func addInfoPublisher(mgr manager.Manager, cfg *opconfig.Config, configPath string, guard admission.Guard) error {
-	facts := controller.NewCiliumFacts(mgr.GetAPIReader(), cfg.Cilium.Namespace, ciliumFactsTTL)
 	return mgr.Add(nomoinfo.NewPublisher(nomoinfo.PublisherOptions{
 		Client:                    mgr.GetClient(),
 		Reader:                    mgr.GetAPIReader(),
 		Mapper:                    mgr.GetRESTMapper(),
 		Config:                    cfg,
 		Guard:                     guardInfo(guard),
-		Cilium:                    ciliumInfo(facts),
+		Cilium:                    publisherCilium(mgr.GetAPIReader(), cfg.Cilium.Namespace, ciliumFactsTTL),
 		OperatorVersion:           version.Get().Version,
 		ExpectedNetworkPolicyPath: filepath.Join(filepath.Dir(configPath), nomoinfo.OperatorNetworkPolicyKey),
 		Log:                       ctrl.Log.WithName("nomothetes-info"),
@@ -56,7 +56,8 @@ func guardInfo(g admission.Guard) nomoinfo.GuardFunc {
 // published is the one the operator acts on, not cilium-config's raw value:
 // when cilium-config says false but the validator is not disabled (a
 // cilium-operator flag or CILIUM_VALIDATE_NETWORK_POLICY beats cilium-config),
-// "true" is published. Any other raw value is published as read.
+// "true" is published. Any other raw value is published as read. The error
+// is passed on as src returns it, nomoinfo.ErrCiliumConfigNotRead included.
 func ciliumInfo(src controller.FactsSource) nomoinfo.CiliumFunc {
 	return func(ctx context.Context) (nomoinfo.Cilium, error) {
 		f, err := src.Facts(ctx)
@@ -69,4 +70,13 @@ func ciliumInfo(src controller.FactsSource) nomoinfo.CiliumFunc {
 		}
 		return c, err
 	}
+}
+
+// publisherCilium is the publisher's CiliumFunc: its own CiliumFacts (a cache
+// separate from the reconciler's) read through InfoFacts, so the error wraps
+// nomoinfo.ErrCiliumConfigNotRead, and queryApiExposure is Unknown, whenever
+// no enable-policy was read from a cilium-config that exists; then adapted by
+// ciliumInfo.
+func publisherCilium(r client.Reader, namespace string, ttl time.Duration) nomoinfo.CiliumFunc {
+	return ciliumInfo(controller.FactsFunc(controller.NewCiliumFacts(r, namespace, ttl).InfoFacts))
 }

@@ -68,7 +68,11 @@ func TestDeploymentIsHardened(t *testing.T) {
 }
 
 func TestImageByDigest(t *testing.T) {
-	c := deployment(t, mustRender(t, valuesFiles()["full"]...)).Spec.Template.Spec.Containers[0]
+	cs := deployment(t, mustRender(t, valuesFiles()["full"]...)).Spec.Template.Spec.Containers
+	if len(cs) == 0 {
+		t.Fatal("the Deployment has no containers")
+	}
+	c := cs[0]
 	want := "ghcr.io/nomothetes/nomothetes-operator@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	if c.Image != want {
 		t.Fatalf("image = %s, want %s", c.Image, want)
@@ -217,12 +221,21 @@ func TestOperatorNetworkPolicy(t *testing.T) {
 	ingress, _, _ := unstructured.NestedSlice(spec, "ingress")
 	want := []string{`fromEntities:[kube-apiserver]` + "|8080", `fromEntities:[cluster]` + "|8082", `fromEntities:[host]` + "|8081"}
 	var got []string
-	for _, r := range ingress {
-		m := r.(map[string]any)
+	for i, r := range ingress {
+		m, _ := r.(map[string]any)
 		ents, _, _ := unstructured.NestedStringSlice(m, "fromEntities")
-		ports, _, _ := unstructured.NestedSlice(m, "toPorts")
-		port := ports[0].(map[string]any)["ports"].([]any)[0].(map[string]any)["port"]
-		got = append(got, "fromEntities:["+strings.Join(ents, ",")+"]|"+port.(string))
+		toPorts, _, _ := unstructured.NestedSlice(m, "toPorts")
+		if len(toPorts) == 0 {
+			t.Fatalf("ingress[%d] has no toPorts: %v", i, r)
+		}
+		tp, _ := toPorts[0].(map[string]any)
+		ports, _ := tp["ports"].([]any)
+		if len(ports) == 0 {
+			t.Fatalf("ingress[%d].toPorts[0] has no ports: %v", i, r)
+		}
+		p, _ := ports[0].(map[string]any)
+		port, _ := p["port"].(string)
+		got = append(got, "fromEntities:["+strings.Join(ents, ",")+"]|"+port)
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("ingress = %v, want %v", got, want)
