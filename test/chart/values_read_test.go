@@ -14,7 +14,8 @@ import (
 
 // valueLeaves returns the dotted path of every leaf in values.yaml. A list is
 // a leaf, and so is every key under an opaque map (resources is passed to
-// the Deployment whole).
+// the Deployment whole). An empty map ({}) is a leaf too, or it would never
+// be checked.
 func valueLeaves(t *testing.T) []string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(chartDir, "values.yaml"))
@@ -34,7 +35,7 @@ func valueLeaves(t *testing.T) []string {
 			if prefix != "" {
 				p = prefix + "." + k
 			}
-			if sub, ok := v.(map[string]any); ok && !opaque[p] {
+			if sub, ok := v.(map[string]any); ok && len(sub) > 0 && !opaque[p] {
 				walk(p, sub)
 				continue
 			}
