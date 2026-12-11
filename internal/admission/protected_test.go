@@ -94,6 +94,13 @@ func TestCheckProtectedClusterManagedPolicy(t *testing.T) {
 		{"pinned to shop", renderedCCNP(selector(nsLabels("shop"))), false},
 		{"pinned to kube-system", renderedCCNP(selector(nsLabels("kube-system"))), true},
 		{"unprefixed key", renderedCCNP(selector(map[string]any{"matchLabels": map[string]any{"io.kubernetes.pod.namespace": "shop"}})), false},
+		// Cilium rewrites each matchLabels key with GetExtendedKeyFrom into one
+		// map, so keys that collapse to the same extended key leave a single
+		// requirement whose value depends on map order.
+		{"unprefixed and any: collide", renderedCCNP(selector(map[string]any{"matchLabels": map[string]any{"io.kubernetes.pod.namespace": "shop", "any:io.kubernetes.pod.namespace": "kube-system"}})), true},
+		{"unprefixed and any: collide, swapped", renderedCCNP(selector(map[string]any{"matchLabels": map[string]any{"io.kubernetes.pod.namespace": "kube-system", "any:io.kubernetes.pod.namespace": "shop"}})), true},
+		{"k8s: and k8s:key=value collide", renderedCCNP(selector(map[string]any{"matchLabels": map[string]any{"k8s:io.kubernetes.pod.namespace": "shop", "k8s:io.kubernetes.pod.namespace=x": "kube-system"}})), true},
+		{"colliding keys all unprotected", renderedCCNP(selector(map[string]any{"matchLabels": map[string]any{"io.kubernetes.pod.namespace": "shop", "any:io.kubernetes.pod.namespace": "web"}})), false},
 		{"In without protected", renderedCCNP(selector(expr(key, "In", "shop", "web"))), false},
 		{"In with protected", renderedCCNP(selector(expr(key, "In", "shop", "kube-system"))), true},
 		{"NotIn every protected", renderedCCNP(selector(expr(key, "NotIn", "kube-system", "nomothetes-system"))), false},

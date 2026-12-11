@@ -2,6 +2,7 @@ package admission
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/nomothetes/nomothetes/api/v1alpha1"
 	"github.com/nomothetes/nomothetes/internal/opconfig"
@@ -19,12 +20,35 @@ const (
 // and without a Cilium source prefix.
 var namespaceKeys = []string{"k8s:io.kubernetes.pod.namespace", "io.kubernetes.pod.namespace", "any:io.kubernetes.pod.namespace"}
 
+// namespaceExtendedKeys are the Cilium extended keys (source "." key) that
+// namespaceKeys map to.
+var namespaceExtendedKeys = []string{"k8s.io.kubernetes.pod.namespace", "any.io.kubernetes.pod.namespace"}
+
+// ciliumExtendedKey mirrors Cilium's labels.GetExtendedKeyFrom, which
+// EndpointSelector applies to every selector key: the source is the text
+// before the first ':' ("any" when there is none or it is empty), and the key
+// ends at its first '='. Cilium also maps keys starting with '$' or
+// "reserved." to the reserved source; this mirror does not, but neither form
+// can map to a namespaceExtendedKeys entry in either function.
+func ciliumExtendedKey(k string) string {
+	src, key, found := strings.Cut(k, ":")
+	if !found {
+		src, key = "", k
+	}
+	if src == "" {
+		src = "any"
+	}
+	key, _, _ = strings.Cut(key, "=")
+	return src + "." + key
+}
+
 // CheckProtected decides ProtectedNamespace for p and its rendered children.
 // An MP is protected when its namespace is in cfg.ProtectedSet(). A CMP is
 // protected unless every subject selector of every rendered child provably
 // excludes all protected namespaces: one requirement on the pod-namespace
 // label must be an equality or In with no protected value, or a NotIn that
-// lists every protected namespace. A nodeSelector, an empty selector, a nil
+// lists every protected namespace. matchLabels keys that Cilium collapses into
+// one requirement must all be safe. A nodeSelector, an empty selector, a nil
 // rendered result or anything unparseable counts as a match.
 func CheckProtected(p v1alpha1.PolicyObject, rendered *render.Result, cfg *opconfig.Config) ProtectedDecision {
 	protected := cfg.ProtectedSet()
@@ -89,8 +113,20 @@ func ruleSafe(r any, protected []string) bool {
 		return false
 	}
 	if ml, ok := sel["matchLabels"].(map[string]any); ok {
-		for _, k := range namespaceKeys {
-			if v, ok := ml[k].(string); ok && !slices.Contains(protected, v) {
+		// Cilium rewrites every matchLabels key to its extended key in one
+		// map, so keys that collapse together leave one requirement whose
+		// value depends on map order: every key in the group must be safe.
+		for _, nk := range namespaceExtendedKeys {
+			seen, safe := false, true
+			for k, v := range ml {
+				if ciliumExtendedKey(k) != nk {
+					continue
+				}
+				seen = true
+				s, isStr := v.(string)
+				safe = safe && isStr && !slices.Contains(protected, s)
+			}
+			if seen && safe {
 				return true
 			}
 		}
