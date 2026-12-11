@@ -63,7 +63,9 @@ func ciliumFindings(obj map[string]any, prefix string, minor int, f emit) []find
 	fqdnAt, hasDNS := "", false
 	for _, rs := range ruleSets(obj) {
 		path, r := rs.path, rs.rule
-		if _, ok := r["nodeSelector"]; ok {
+		// A null nodeSelector is absent, as in render's checkCilium: the CRD
+		// gives it no nullable and no default, so the API server prunes the null.
+		if v, ok := r["nodeSelector"]; ok && v != nil {
 			out = append(out, f(findings.CNP006, at(path+".nodeSelector")))
 		}
 		for _, side := range []string{"ingress", "egress"} {
@@ -114,8 +116,12 @@ func ciliumFindings(obj map[string]any, prefix string, minor int, f emit) []find
 }
 
 // withoutRemovedL7 returns a copy of obj without the L7 rule types Cilium 1.20
-// removed, and without any rules object that becomes empty. CNP-013 reports
-// those rules; the schema check must not report them again.
+// removed, and without any rules object that this removal leaves empty.
+// CNP-013 reports those rules; the schema check must not report them again.
+// It removes only what CNP-013 reports (a non-empty value). An empty or null
+// removed type and a rules object that was empty already stay for the schema
+// check, which reports them as the API server would: on 1.20, an unknown field
+// and a rules object that matches no oneOf branch.
 func withoutRemovedL7(obj map[string]any) map[string]any {
 	c := runtime.DeepCopyJSON(obj)
 	for _, rs := range ruleSets(c) {
@@ -130,10 +136,14 @@ func withoutRemovedL7(obj map[string]any) map[string]any {
 					if !ok {
 						continue
 					}
+					removed := false
 					for _, t := range removedL7Types {
-						delete(rules, t)
+						if nonEmpty(rules[t]) {
+							delete(rules, t)
+							removed = true
+						}
 					}
-					if len(rules) == 0 {
+					if removed && len(rules) == 0 {
 						delete(pr, "rules")
 					}
 				}

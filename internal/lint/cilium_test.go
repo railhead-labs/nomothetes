@@ -1,11 +1,13 @@
 package lint
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/nomothetes/nomothetes/internal/bundles"
 	"github.com/nomothetes/nomothetes/internal/findings"
 )
 
@@ -44,6 +46,7 @@ func TestCiliumFindings(t *testing.T) {
 		{"cidr", "endpointSelector: {}\negress: [{toCIDRSet: [{cidr: 10.0.0.0/8}]}]\n", "CNP-005 p.spec.egress[0].toCIDRSet"},
 		{"wildcard fqdn with dns", "endpointSelector: {}\negress:\n- toFQDNs: [{matchPattern: '*.example.com'}]\n- toPorts: [{ports: [{port: '53', protocol: UDP}], rules: {dns: [{matchPattern: '*'}]}}]\n", "CNP-005 p.spec.egress[0].toFQDNs"},
 		{"node selector", "nodeSelector: {matchLabels: {role: db}}\ningress: [{fromEntities: [cluster]}]\n", "CNP-006 p.spec.nodeSelector"},
+		{"null node selector", "endpointSelector: {matchLabels: {app: api}}\nnodeSelector: null\ningress: [{fromEntities: [cluster]}]\n", ""},
 		{"fqdn without dns", "endpointSelector: {}\negress: [{toFQDNs: [{matchName: api.example.com}]}]\n", "CNP-008 p.spec.egress[0].toFQDNs"},
 		{"dns rule only on ingress", "endpointSelector: {}\negress: [{toFQDNs: [{matchName: a.example}]}]\ningress:\n- toPorts: [{ports: [{port: '53', protocol: UDP}], rules: {dns: [{matchName: a.example}]}}]\n", "CNP-008 p.spec.egress[0].toFQDNs"},
 		{"clean", "endpointSelector: {}\ningress: [{fromEndpoints: [{matchLabels: {app: web}}]}]\n", ""},
@@ -97,5 +100,28 @@ func TestWithoutRemovedL7(t *testing.T) {
 	orig := obj["spec"].(map[string]any)["ingress"].([]any)[0].(map[string]any)["toPorts"].([]any)[0].(map[string]any)
 	if _, ok := orig["rules"]; !ok {
 		t.Fatal("the input must not be modified")
+	}
+}
+
+// TestWithoutRemovedL7LeavesTheRestToTheSchema: withoutRemovedL7 removes only
+// what CNP-013 reports. A rules object that was empty already, and an empty or
+// null removed type, stay for the schema check, which rejects them on 1.20.
+func TestWithoutRemovedL7LeavesTheRestToTheSchema(t *testing.T) {
+	s, err := bundles.For("cilium.io/v2", "CiliumNetworkPolicy", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rules := range []string{"{}", "{kafka: []}", "{kafka: null}", "{http: [{method: GET}], kafka: []}"} {
+		obj := cnpObject(t, "endpointSelector: {}\ningress: [{toPorts: [{ports: [{port: '80', protocol: TCP}], rules: "+rules+"}]}]\n")
+		got := withoutRemovedL7(obj)
+		if !reflect.DeepEqual(got, obj) {
+			t.Errorf("rules %s: withoutRemovedL7 changed the object: %v", rules, got)
+		}
+		if v := s.Validate(got); len(v) == 0 {
+			t.Errorf("rules %s: the schema check must still reject it on 1.20", rules)
+		}
+		if fs := summary(ciliumFindings(obj, "", 20, record())); fs != "" {
+			t.Errorf("rules %s: ciliumFindings = %q, want nothing (the schema check reports it)", rules, fs)
+		}
 	}
 }
