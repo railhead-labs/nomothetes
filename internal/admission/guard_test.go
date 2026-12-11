@@ -1,0 +1,92 @@
+package admission
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/nomothetes/nomothetes/internal/nomoinfo"
+	"github.com/nomothetes/nomothetes/internal/opconfig"
+)
+
+func fakeReader(t *testing.T, objs ...client.Object) client.Reader {
+	t.Helper()
+	s := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+	return fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
+}
+
+func liveObjects(t *testing.T, cfg *opconfig.Config, skipBinding string) []client.Object {
+	var out []client.Object
+	for _, e := range mustExpected(t, cfg) {
+		out = append(out, e.Policy.DeepCopy())
+		if e.Binding.Name != skipBinding {
+			out = append(out, e.Binding.DeepCopy())
+		}
+	}
+	return out
+}
+
+type failingReader struct{ client.Reader }
+
+func (failingReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	return errors.New("boom")
+}
+
+func TestGuardUnguardedReadsNothing(t *testing.T) {
+	cfg := opconfig.Default()
+	cfg.AdmissionPolicy.Required = false
+	r, err := NewGuard(failingReader{}, cfg).Check(context.Background())
+	if err != nil || r.State != nomoinfo.GuardUnguarded || r.Blocked() {
+		t.Fatalf("Check = %+v, %v", r, err)
+	}
+}
+
+func TestGuardGuarded(t *testing.T) {
+	cfg := opconfig.Default()
+	r, err := NewGuard(fakeReader(t, liveObjects(t, cfg, "")...), cfg).Check(context.Background())
+	if err != nil || r.State != nomoinfo.GuardGuarded || len(r.Mismatches) != 0 {
+		t.Fatalf("Check = %+v, %v", r, err)
+	}
+}
+
+func TestGuardMissingBinding(t *testing.T) {
+	cfg := opconfig.Default()
+	r, err := NewGuard(fakeReader(t, liveObjects(t, cfg, PolicyCRDGuard)...), cfg).Check(context.Background())
+	if err != nil || !r.Blocked() {
+		t.Fatalf("Check = %+v, %v", r, err)
+	}
+	info := r.Info()
+	if info.State != nomoinfo.GuardMissing || !slices.Equal(info.Mismatches, []string{"nomothetes-crd-guard: binding: missing"}) {
+		t.Fatalf("Info = %+v", info)
+	}
+}
+
+func TestGuardWarnOnlyBinding(t *testing.T) {
+	cfg := opconfig.Default()
+	objs := liveObjects(t, cfg, "")
+	for _, o := range objs {
+		if b, ok := o.(*admissionregistrationv1.ValidatingAdmissionPolicyBinding); ok && b.Name == PolicyAuthorizer {
+			b.Spec.ValidationActions = []admissionregistrationv1.ValidationAction{admissionregistrationv1.Warn}
+		}
+	}
+	r, err := NewGuard(fakeReader(t, objs...), cfg).Check(context.Background())
+	if err != nil || !r.Blocked() || r.Mismatches[0].String() != "nomothetes-authorizer: binding.validationActions: Deny not present" {
+		t.Fatalf("Check = %+v, %v", r, err)
+	}
+}
+
+func TestGuardReaderError(t *testing.T) {
+	if _, err := NewGuard(failingReader{}, opconfig.Default()).Check(context.Background()); err == nil {
+		t.Fatal("a read error must be returned")
+	}
+}
