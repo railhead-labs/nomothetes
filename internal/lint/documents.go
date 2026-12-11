@@ -185,6 +185,9 @@ func lintPolicy(rel string, d manifest.Document, opts Options, f emit) []finding
 		}
 	}
 	out = append(out, annotationFindings(p, f)...)
+	if opts.Workspace != nil {
+		out = append(out, layoutFindings(rel, p, opts.Workspace, f)...)
+	}
 	return out
 }
 
