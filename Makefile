@@ -112,3 +112,8 @@ IMG ?= ghcr.io/nomothetes/nomothetes-operator:dev
 .PHONY: chart
 chart: manifests ## Regenerate the chart's CRD, admission and family RBAC templates.
 	go run ./hack/genchart
+
+.PHONY: chart-test
+chart-test: ## helm lint plus the chart tests (needs helm 3.19+ on PATH).
+	helm lint --strict charts/nomothetes --namespace nomothetes-system
+	NOMO_REQUIRE_HELM=1 go test -count=1 ./test/chart/ ./internal/chartgen/
