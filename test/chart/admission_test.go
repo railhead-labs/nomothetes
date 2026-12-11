@@ -30,10 +30,19 @@ func TestDefaultConfigIsTheOperatorDefault(t *testing.T) {
 	}
 }
 
+// first returns ss[0], or "" for an empty list, so that a missing value
+// fails the comparison instead of panicking.
+func first(ss []string) string {
+	if len(ss) == 0 {
+		return ""
+	}
+	return ss[0]
+}
+
 func TestFullConfig(t *testing.T) {
 	cfg := renderedConfig(t, mustRender(t, valuesFiles()["full"]...))
 	if !cfg.Kinds.CiliumClusterwide || cfg.Cilium.Namespace != "cilium" ||
-		cfg.AdmissionPolicy.BreakGlassGroups[0] != "platform-breakglass" || len(cfg.ProtectedNamespaces) != 3 {
+		first(cfg.AdmissionPolicy.BreakGlassGroups) != "platform-breakglass" || len(cfg.ProtectedNamespaces) != 3 {
 		t.Fatalf("full values render %+v", cfg)
 	}
 }
@@ -53,8 +62,8 @@ func TestConfigNamesStayStrings(t *testing.T) {
 		)
 		cfg := renderedConfig(t, objs)
 		ap := cfg.AdmissionPolicy
-		if cfg.Cilium.Namespace != s || cfg.ProtectedNamespaces[0] != s ||
-			ap.GitOpsAppliers[0] != s || ap.SystemDeleters[0] != s || ap.BreakGlassGroups[0] != s {
+		if cfg.Cilium.Namespace != s || first(cfg.ProtectedNamespaces) != s ||
+			first(ap.GitOpsAppliers) != s || first(ap.SystemDeleters) != s || first(ap.BreakGlassGroups) != s {
 			t.Errorf("%s: config.yaml parses as %+v", s, cfg)
 		}
 		for _, kind := range []string{"Role", "RoleBinding"} {

@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -367,5 +368,55 @@ func get(t *testing.T, obj client.Object) {
 	t.Helper()
 	if err := admin.Get(context.Background(), client.ObjectKeyFromObject(obj), obj); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// cleanSlate deletes every policy and child object earlier tests left, so
+// each test starts from what setup made and the suite passes with -count=2.
+// envtest runs no garbage collector, so an orphan-deleted policy keeps its
+// orphan finalizer until it is removed here. A break-glass user, whom the
+// children-guard exempts, deletes the children.
+func cleanSlate(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	var policies []client.Object
+	mps, cmps := &v1alpha1.ManagedPolicyList{}, &v1alpha1.ClusterManagedPolicyList{}
+	if err := admin.List(ctx, mps); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.List(ctx, cmps); err != nil {
+		t.Fatal(err)
+	}
+	for i := range mps.Items {
+		policies = append(policies, &mps.Items[i])
+	}
+	for i := range cmps.Items {
+		policies = append(policies, &cmps.Items[i])
+	}
+	noFinalizers := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))
+	for _, p := range policies {
+		if len(p.GetFinalizers()) > 0 {
+			if err := admin.Patch(ctx, p, noFinalizers); client.IgnoreNotFound(err) != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := admin.Delete(ctx, p); client.IgnoreNotFound(err) != nil {
+			t.Fatal(err)
+		}
+	}
+	breakGlass := as(t, userBree, groupBreak)
+	for _, gvk := range []string{"cilium.io/v2/CiliumNetworkPolicyList", "cilium.io/v2/CiliumClusterwideNetworkPolicyList", "cilium.io/v1alpha1/TracingPolicyList"} {
+		i := strings.LastIndex(gvk, "/")
+		list := &unstructured.UnstructuredList{}
+		list.SetAPIVersion(gvk[:i])
+		list.SetKind(gvk[i+1:])
+		if err := admin.List(ctx, list); err != nil {
+			t.Fatal(err)
+		}
+		for j := range list.Items {
+			if err := breakGlass.Delete(ctx, &list.Items[j]); client.IgnoreNotFound(err) != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

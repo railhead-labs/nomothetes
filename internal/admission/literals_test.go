@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nomothetes/nomothetes/internal/kinds"
 	"github.com/nomothetes/nomothetes/internal/opconfig"
 )
 
@@ -27,10 +28,18 @@ func TestKindMapLiteralCoversEveryKind(t *testing.T) {
 	if !strings.HasPrefix(got, want) {
 		t.Fatalf("kindMapLiteral = %s", got)
 	}
-	for _, k := range []string{`"gateway.networking.k8s.io/v1/HTTPRoute"`, `"cilium.io/v1alpha1/TracingPolicyNamespaced"`} {
-		if !strings.Contains(got, k) {
-			t.Errorf("kindMapLiteral lacks %s", k)
+	// Every kind, with its group and resource, and nothing after the last.
+	for _, k := range kinds.All {
+		entry := `"` + k.Group + "/" + k.Version + "/" + k.Kind + `": ["` + k.Group + `","` + k.Resource + `"]`
+		if !strings.Contains(got, entry) {
+			t.Errorf("kindMapLiteral lacks %s", entry)
 		}
+	}
+	if n := strings.Count(got, `": [`); n != len(kinds.All) {
+		t.Errorf("kindMapLiteral has %d entries, want %d", n, len(kinds.All))
+	}
+	if !strings.HasSuffix(got, `"]}`) {
+		t.Errorf("kindMapLiteral does not end with the map's closing brace: %s", got)
 	}
 }
 
@@ -52,8 +61,23 @@ func TestLiteralsFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	if l.OperatorUser != `"system:serviceaccount:nomothetes-system:nomothetes-operator"` || l.GitOpsAppliers != "[]" ||
-		l.ProtectedNamespaces != `["kube-system","nomothetes-system"]` {
+		l.ProtectedNamespaces != `["kube-system","nomothetes-system"]` ||
+		l.SystemDeleters != `["system:serviceaccount:kube-system:generic-garbage-collector","system:serviceaccount:kube-system:namespace-controller"]` ||
+		l.BreakGlassGroups != "[]" || l.EnabledResources != `["cilium.io/ciliumnetworkpolicies"]` {
 		t.Fatalf("literals = %+v", l)
+	}
+	// Each configured list reaches its own literal.
+	set := opconfig.Default()
+	set.AdmissionPolicy.SystemDeleters = []string{"gc"}
+	set.AdmissionPolicy.GitOpsAppliers = []string{"flux"}
+	set.AdmissionPolicy.BreakGlassGroups = []string{"breakers"}
+	set.Kinds.CiliumClusterwide = true
+	if l, err = literalsFor(set); err != nil {
+		t.Fatal(err)
+	}
+	if l.SystemDeleters != `["gc"]` || l.GitOpsAppliers != `["flux"]` || l.BreakGlassGroups != `["breakers"]` ||
+		l.EnabledResources != `["cilium.io/ciliumnetworkpolicies","cilium.io/ciliumclusterwidenetworkpolicies"]` {
+		t.Fatalf("configured literals = %+v", l)
 	}
 	cfg.Kinds.CiliumNamespaced = false // no family enabled: invalid
 	if _, err := literalsFor(cfg); err == nil {

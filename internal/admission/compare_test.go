@@ -98,6 +98,27 @@ func TestCompareFindsEachWeakening(t *testing.T) {
 	}
 }
 
+// The CEL hash covers match conditions and variables, not only validations.
+func TestCompareFindsCELChanges(t *testing.T) {
+	w := mustExpected(t, opconfig.Default())[1]
+	cases := map[string]func(*admissionregistrationv1.ValidatingAdmissionPolicy){
+		"matchCondition": func(p *admissionregistrationv1.ValidatingAdmissionPolicy) {
+			p.Spec.MatchConditions[0].Expression = "false"
+		},
+		"variable": func(p *admissionregistrationv1.ValidatingAdmissionPolicy) {
+			p.Spec.Variables[0].Expression = `"system:serviceaccount:kube-system:someone-else"`
+		},
+	}
+	for name, change := range cases {
+		p := w.Policy.DeepCopy()
+		change(p)
+		want := []string{"nomothetes-children-guard: policy.celHash: differs"}
+		if got := fields(Compare(w, p, w.Binding.DeepCopy())); !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", name, got, want)
+		}
+	}
+}
+
 // A CEL hash that cannot be computed is a mismatch (fail closed): if both
 // sides failed to the same placeholder, an edited expression would compare
 // equal.

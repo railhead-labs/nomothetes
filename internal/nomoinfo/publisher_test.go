@@ -156,17 +156,28 @@ func TestCollectWithNothingToRead(t *testing.T) {
 	}
 }
 
-// A Cilium read error is logged; the conservative facts are still published.
+// A Cilium read error is logged; the facts returned with it are still
+// published: here a known version and a held lease, while cilium-config
+// could not be read.
 func TestCiliumErrorStillPublishes(t *testing.T) {
-	p, _ := newTestPublisher(t, clusterObjects(), false, "")
+	p, c := newTestPublisher(t, clusterObjects(), false, "")
+	known := Cilium{Version: "1.18.17", Namespace: "kube-system", OperatorLeaseHeld: true}
 	p.o.Cilium = func(context.Context) (Cilium, error) {
-		return Cilium{Version: "unknown", Namespace: "kube-system"}, errors.New("forbidden")
+		return known, errors.New("configmaps \"cilium-config\" is forbidden")
 	}
 	if err := p.PublishOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := p.Collect(context.Background()).Cilium; got.Version != "unknown" || got.OperatorLeaseHeld {
-		t.Fatalf("cilium = %+v", got)
+	cm := &corev1.ConfigMap{}
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "nomothetes-system", Name: Name}, cm); err != nil {
+		t.Fatal(err)
+	}
+	info, err := FromConfigMap(cm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Cilium != known {
+		t.Fatalf("published cilium = %+v, want %+v", info.Cilium, known)
 	}
 }
 

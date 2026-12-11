@@ -6,6 +6,7 @@ import (
 	"context"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -22,6 +23,7 @@ func ownerMP(t *testing.T, ns, name string) *v1alpha1.ManagedPolicy {
 }
 
 func TestChildrenGuardOperator(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	op := as(t, v1alpha1.OperatorUsername)
 	owner := ownerMP(t, nsShop, "owner-a")
@@ -40,7 +42,21 @@ func TestChildrenGuardOperator(t *testing.T) {
 	noManaged.SetLabels(map[string]string{v1alpha1.LabelOwner: "shop.owner-a"})
 	mustDeny(t, op.Create(ctx, noManaged), PolicyChildrenGuard, "operator writes need")
 
-	// testCfg leaves the cluster-scoped family off.
+	// The reference must be a controller reference, to the policy kind of
+	// this scope: a ManagedPolicy in a namespace.
+	notCtl := childOf(owner, "owner-a-notctl")
+	refs := notCtl.GetOwnerReferences()
+	refs[0].Controller = nil
+	notCtl.SetOwnerReferences(refs)
+	mustDeny(t, op.Create(ctx, notCtl), PolicyChildrenGuard, "operator writes need")
+	wrongKind := childOf(owner, "owner-a-kind")
+	refs = wrongKind.GetOwnerReferences()
+	refs[0].Kind = "ClusterManagedPolicy"
+	wrongKind.SetOwnerReferences(refs)
+	mustDeny(t, op.Create(ctx, wrongKind), PolicyChildrenGuard, "operator writes need")
+
+	// testCfg leaves the cluster-scoped family off. Deletes need no enabled
+	// family: the chart binds a family's RBAC only while it is enabled.
 	cmp := newCMP("owner-c", nil, ccnp("owner-c"), nil)
 	mustAllow(t, as(t, saAdmin).Create(ctx, cmp)) // a GitOps applier: no applied-by needed
 	mustDeny(t, op.Create(ctx, childOf(cmp, "owner-c")), PolicyChildrenGuard, "only kinds of enabled families")
@@ -66,6 +82,7 @@ func TestChildrenGuardOperator(t *testing.T) {
 }
 
 func TestChildrenGuardOperatorProtectedNamespace(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	op := as(t, v1alpha1.OperatorUsername)
 	owner := ownerMP(t, "kube-system", "ks-owner")
@@ -75,6 +92,13 @@ func TestChildrenGuardOperatorProtectedNamespace(t *testing.T) {
 	labels[v1alpha1.LabelProtected] = "true"
 	c.SetLabels(labels)
 	mustAllow(t, op.Create(ctx, c))
+
+	// Only create and adoption need the label: the operator still updates a
+	// child made before its namespace was protected (here by break-glass).
+	old := childOf(owner, "ks-owner-old")
+	mustAllow(t, as(t, userBree, groupBreak).Create(ctx, old))
+	old.Object["spec"] = map[string]any{"endpointSelector": map[string]any{}, "egress": []any{map[string]any{}}}
+	mustAllow(t, op.Update(ctx, old))
 
 	// Adoption is an update, and needs the label too.
 	legacy := ownerMP(t, "kube-system", "ks-legacy")
@@ -91,6 +115,7 @@ func TestChildrenGuardOperatorProtectedNamespace(t *testing.T) {
 }
 
 func TestChildrenGuardAdoption(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	op := as(t, v1alpha1.OperatorUsername)
 	owner := ownerMP(t, nsShop, "legacy-db")
@@ -111,6 +136,7 @@ func TestChildrenGuardAdoption(t *testing.T) {
 }
 
 func TestChildrenGuardHumans(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	alice := as(t, userAlice)
 	owner := ownerMP(t, nsShop, "owner-h")
@@ -139,17 +165,41 @@ func TestChildrenGuardHumans(t *testing.T) {
 	own.SetLabels(map[string]string{v1alpha1.LabelManagedBy: "nomothetes"})
 	mustDeny(t, alice.Update(ctx, own), PolicyChildrenGuard, "only the nomothetes operator may set")
 
-	// A reference to a ManagedPolicy is the operator's.
+	// A reference to a ManagedPolicy is the operator's, controller or not.
 	ref := cnpObject(nsShop, "fake-owned", nil)
 	ref.SetOwnerReferences(childOf(owner, "x").GetOwnerReferences())
 	mustDeny(t, alice.Create(ctx, ref), PolicyChildrenGuard, "only the nomothetes operator may add an ownerReference")
+	plain := cnpObject(nsShop, "fake-ref", nil)
+	plain.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: v1alpha1.GroupVersion.String(), Kind: "ManagedPolicy", Name: owner.Name, UID: owner.UID}})
+	mustDeny(t, alice.Create(ctx, plain), PolicyChildrenGuard, "only the nomothetes operator may add an ownerReference")
+}
+
+// TestChildrenGuardUnmanagedRef: a controller reference to a policy without
+// managed-by=nomothetes is not a live child. Its users may change it, keeping
+// the reference, and the operator may not take it over (only adoption may).
+func TestChildrenGuardUnmanagedRef(t *testing.T) {
+	cleanSlate(t)
+	ctx := context.Background()
+	owner := ownerMP(t, nsShop, "owner-u")
+	made := cnpObject(nsShop, "owner-u", nil)
+	made.SetOwnerReferences(childOf(owner, "owner-u").GetOwnerReferences())
+	mustAllow(t, as(t, userBree, groupBreak).Create(ctx, made))
+
+	made.Object["spec"] = map[string]any{"endpointSelector": map[string]any{}, "egress": []any{map[string]any{}}}
+	mustAllow(t, as(t, userAlice).Update(ctx, made))
+
+	taken := childOf(owner, "owner-u")
+	taken.SetResourceVersion(made.GetResourceVersion())
+	mustDeny(t, as(t, v1alpha1.OperatorUsername).Update(ctx, taken), PolicyChildrenGuard, "may update only its own children")
 }
 
 func TestChildrenGuardReservedNamesAndTags(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	const msg = "reserved for the nomothetes operator"
 	mustDeny(t, admin.Create(ctx, cnpObject(nsShop, "nmt-visibility", nil)), PolicyChildrenGuard, msg)
 	mustDeny(t, admin.Create(ctx, cnpObject(nsShop, "web-nmt-c123abc", nil)), PolicyChildrenGuard, msg)
+	mustDeny(t, admin.Create(ctx, cnpObject(nsShop, "web-nmt-v2", nil)), PolicyChildrenGuard, msg)
 
 	gen := cnpObject(nsShop, "", nil)
 	gen.SetGenerateName("nmt-")
@@ -175,6 +225,13 @@ func TestChildrenGuardReservedNamesAndTags(t *testing.T) {
 		}},
 	}}
 	mustDeny(t, admin.Create(ctx, tp), PolicyChildrenGuard, msg)
+	// Every hook list of the Tetragon family counts, not only kprobes. Only
+	// TracingPolicy has a test CRD here; the check does not read the kind.
+	for _, h := range []string{"tracepoints", "lsmhooks", "uprobes", "usdts"} {
+		hooked := tp.DeepCopy()
+		hooked.Object["spec"] = map[string]any{h: []any{map[string]any{"tags": []any{"nmt:0f3c"}}}}
+		mustDeny(t, admin.Create(ctx, hooked), PolicyChildrenGuard, msg)
+	}
 	tp.Object["spec"].(map[string]any)["kprobes"].([]any)[0].(map[string]any)["tags"] = []any{"observability"}
 	mustAllow(t, admin.Create(ctx, tp))
 
@@ -182,6 +239,7 @@ func TestChildrenGuardReservedNamesAndTags(t *testing.T) {
 }
 
 func TestChildrenGuardSystemDeleters(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	op := as(t, v1alpha1.OperatorUsername)
 	gc := as(t, saGC)
@@ -201,10 +259,22 @@ func TestChildrenGuardSystemDeleters(t *testing.T) {
 	mustAllow(t, as(t, userAlice).Update(ctx, released))
 	mustAllow(t, as(t, userAlice).Delete(ctx, childOf(owner, "owner-g")))
 
-	// GC may delete, but not edit the spec.
+	// GC may delete, but not edit the spec, specs, labels or annotations.
 	mustAllow(t, op.Create(ctx, childOf(owner, "owner-g-spec")))
 	specPatch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"ingress":[]}}`))
 	mustDeny(t, gc.Patch(ctx, childOf(owner, "owner-g-spec"), specPatch), PolicyChildrenGuard, "change its ManagedPolicy")
+	specsPatch := client.RawPatch(types.MergePatchType, []byte(`{"specs":[{"endpointSelector":{},"egress":[{}]}]}`))
+	mustDeny(t, gc.Patch(ctx, childOf(owner, "owner-g-spec"), specsPatch), PolicyChildrenGuard, "change its ManagedPolicy")
+	labelPatch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"team":"web"}}}`))
+	mustDeny(t, gc.Patch(ctx, childOf(owner, "owner-g-spec"), labelPatch), PolicyChildrenGuard, "change its ManagedPolicy")
+	annotationPatch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"team":"web"}}}`))
+	mustDeny(t, gc.Patch(ctx, childOf(owner, "owner-g-spec"), annotationPatch), PolicyChildrenGuard, "change its ManagedPolicy")
+	// It may drop the reference of another owner and keep the policy's.
+	two := childOf(owner, "owner-g-two")
+	two.SetOwnerReferences(append(two.GetOwnerReferences(), metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "gone", UID: "u-gone"}))
+	mustAllow(t, op.Create(ctx, two))
+	two.SetOwnerReferences(two.GetOwnerReferences()[:1])
+	mustAllow(t, gc.Update(ctx, two))
 	mustAllow(t, gc.Delete(ctx, childOf(owner, "owner-g-del")))
 	mustAllow(t, op.Create(ctx, childOf(owner, "owner-g-nmt-cdead00")))
 	mustAllow(t, gc.Delete(ctx, childOf(owner, "owner-g-nmt-cdead00")))
@@ -218,6 +288,7 @@ func TestChildrenGuardSystemDeleters(t *testing.T) {
 }
 
 func TestChildrenGuardBreakGlassDryRunAndStatus(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	op := as(t, v1alpha1.OperatorUsername)
 	owner := ownerMP(t, nsShop, "owner-b")

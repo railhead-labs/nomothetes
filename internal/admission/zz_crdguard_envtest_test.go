@@ -10,6 +10,7 @@ import (
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
@@ -86,13 +87,15 @@ func TestZZCRDGuard(t *testing.T) {
 	live.Annotations["policy.nomothetes.io/allow-delete"] = "true"
 	mustAllow(t, c.Update(ctx, live))
 	mustAllow(t, c.Delete(ctx, crd(cmpCRD)))
+	// Only NotFound means deleted; any other error is polled again.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		if err := c.Get(ctx, client.ObjectKey{Name: cmpCRD}, crd(cmpCRD)); err != nil {
+		err := c.Get(ctx, client.ObjectKey{Name: cmpCRD}, crd(cmpCRD))
+		if apierrors.IsNotFound(err) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("CRD not deleted")
+			t.Fatalf("CRD not deleted (last result: %v)", err)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

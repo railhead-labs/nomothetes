@@ -112,7 +112,8 @@ func roles(objs []*unstructured.Unstructured) []*unstructured.Unstructured {
 
 // Design §3: never the Secrets API, exec, pods/proxy or wildcards.
 func TestOperatorRBACIsNarrow(t *testing.T) {
-	banned := []string{"secrets", "pods", "pods/exec", "pods/attach", "pods/proxy", "services/proxy", "serviceaccounts/token", "*"}
+	banned := []string{"secrets", "pods", "pods/exec", "pods/attach", "pods/proxy", "pods/portforward", "pods/ephemeralcontainers",
+		"services/proxy", "nodes/proxy", "serviceaccounts/token", "*"}
 	for name, args := range valuesFiles() {
 		for _, o := range roles(mustRender(t, args...)) {
 			if !strings.HasPrefix(o.GetName(), "nomothetes-operator") {
@@ -188,7 +189,7 @@ func TestUserRoles(t *testing.T) {
 		t.Fatalf("protected-override rules = %+v", po)
 	}
 	po = rules(t, mustFind(t, mustRender(t), "ClusterRole", "nomothetes-protected-override"))
-	if len(po[0].ResourceNames) != 0 {
+	if len(po) != 1 || len(po[0].ResourceNames) != 0 {
 		t.Fatalf("default protected-override must not name namespaces: %+v", po)
 	}
 }
@@ -202,7 +203,11 @@ func cnpSpec(t *testing.T, objs []*unstructured.Unstructured) map[string]any {
 func TestOperatorNetworkPolicy(t *testing.T) {
 	objs := mustRender(t)
 	spec := cnpSpec(t, objs)
-	sel, _, _ := unstructured.NestedStringMap(spec, "endpointSelector", "matchLabels")
+	// An empty or missing selector would select every endpoint.
+	sel, found, err := unstructured.NestedStringMap(spec, "endpointSelector", "matchLabels")
+	if err != nil || !found || len(sel) == 0 {
+		t.Fatalf("CNP endpointSelector.matchLabels = %v (found %v, error %v): it must select the operator pod", sel, found, err)
+	}
 	podLabels := deployment(t, objs).Spec.Template.Labels
 	for k, v := range sel {
 		if podLabels[k] != v {

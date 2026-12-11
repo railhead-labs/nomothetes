@@ -17,6 +17,7 @@ import (
 )
 
 func TestAuthorizerAppliedBy(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	alice := as(t, userAlice)
 	mustAllow(t, alice.Create(ctx, newMP(nsShop, "ab-ok", nil, cnp("ab-ok"), appliedBy(userAlice))))
@@ -61,6 +62,7 @@ func TestAuthorizerAppliedBy(t *testing.T) {
 }
 
 func TestAuthorizerCreateNeedsChildCreate(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	mustDeny(t, as(t, userBob).Create(ctx, newMP(nsShop, "bob-cand", nil, cnp("bob-cand"), appliedBy(userBob))),
 		PolicyAuthorizer, "a new candidate child needs create")
@@ -70,6 +72,7 @@ func TestAuthorizerCreateNeedsChildCreate(t *testing.T) {
 }
 
 func TestAuthorizerPerChildVerbs(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	carol := as(t, userCarol)
 
@@ -128,6 +131,7 @@ func boundConsents(t *testing.T, spec *v1alpha1.ManagedPolicySpec, cs ...finding
 }
 
 func TestAuthorizerDeleteAndOrphan(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	carol := as(t, userCarol)
 	mustAllow(t, as(t, userAlice).Create(ctx, newMP(nsShop, "del-me", cnp("del-me"), nil, appliedBy(userAlice))))
@@ -162,6 +166,7 @@ func TestAuthorizerDeleteAndOrphan(t *testing.T) {
 }
 
 func TestAuthorizerStatusOnlyByOperator(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	mustAllow(t, as(t, userAlice).Create(ctx, newMP(nsShop, "status-1", cnp("status-1"), nil, appliedBy(userAlice))))
 	mp := &v1alpha1.ManagedPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: nsShop, Name: "status-1"}}
@@ -173,6 +178,7 @@ func TestAuthorizerStatusOnlyByOperator(t *testing.T) {
 }
 
 func TestAuthorizerProtectedOverride(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	pam := as(t, userPam)
 	allow := func(user string) map[string]string {
@@ -192,6 +198,7 @@ func TestAuthorizerProtectedOverride(t *testing.T) {
 }
 
 func TestAuthorizerAdoption(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	ref := `{"apiVersion":"cilium.io/v2","kind":"CiliumNetworkPolicy","namespace":"shop","name":"legacy-web","uid":"u-1"}`
 	ann := func(user string) map[string]string { return appliedBy(user, v1alpha1.AnnotationAdopt, ref) }
@@ -201,6 +208,7 @@ func TestAuthorizerAdoption(t *testing.T) {
 }
 
 func TestAuthorizerGitOpsAppliers(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	tenant := as(t, saTenant)
 	// Files from Git carry no applied-by; the trail is Git.
@@ -218,6 +226,7 @@ func TestAuthorizerGitOpsAppliers(t *testing.T) {
 // TestAuthorizerLargestChange runs the most authorizer checks one request can
 // need (6 of the 10000000 budget's ~28) and must be admitted.
 func TestAuthorizerLargestChange(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	pam := as(t, userPam)
 	ann := appliedBy(userPam, v1alpha1.AnnotationAllowProtected, "true",
@@ -236,6 +245,7 @@ func TestAuthorizerLargestChange(t *testing.T) {
 // owner is gone. Nobody may add one: not a tenant with every child verb, and
 // not a cluster-admin GitOps applier, for whom the authorizer is otherwise inert.
 func TestAuthorizerOwnerReferences(t *testing.T) {
+	cleanSlate(t)
 	ctx := context.Background()
 	alice := as(t, userAlice)
 	mustAllow(t, alice.Create(ctx, newMP(nsShop, "owned", cnp("owned"), nil, appliedBy(userAlice))))
