@@ -558,3 +558,52 @@ func TestRunCheckCountsNetworkPolicies(t *testing.T) {
 		t.Fatalf("api-1 is already ingress default-deny through the NetworkPolicy: before %+v flips %+v findings %+v", an.Before, an.Flips, an.Findings)
 	}
 }
+
+// TestRunCheckInfoSkew pins design §10's N and N−1 skew support where check
+// depends on it. A newer operator adds fields to nomothetes-info (M0.04 adds
+// queryApiExposure, M1 adds recorder fields). This nomo must ignore them and
+// evaluate. Another schema is skew outside N and N−1: an environment error
+// (exit 4), not a finding, so no consent can clear it (design §16.3 item 4).
+func TestRunCheckInfoSkew(t *testing.T) {
+	v1 := checkInfoCM(t, checkInfo(nil)).Data[nomoinfo.DataKey]
+	cases := []struct {
+		name   string
+		raw    string
+		want   []findings.Code // nil: runCheck must return an environment error
+		flips  int
+		exit   int
+		errHas string
+	}{
+		{"a field from a newer operator", strings.TrimSuffix(v1, "}") + `,"addedByANewerOperator":{"enabled":true}}`,
+			[]findings.Code{findings.CNP001}, 1, 1, ""},
+		{"another schema", strings.Replace(v1, nomoinfo.Schema, "nomothetes.io/info/v2", 1),
+			nil, 0, exitcode.Environment, `"nomothetes.io/info/v2"`},
+	}
+	for _, c := range cases {
+		f := standardFixture(t)
+		cm := checkInfoCM(t, checkInfo(nil))
+		cm.Data[nomoinfo.DataKey] = c.raw
+		f.core = []runtime.Object{cm}
+		docs, _ := checkDocs(t, apiIngressMP)
+		an, err := runCheck(context.Background(), testCheckApp(), f.kube(t), docs)
+		if c.want == nil {
+			if err == nil {
+				t.Errorf("%s: findings = %v; want an environment error (exit 4) that no consent clears", c.name, checkCodes(an.Findings))
+			} else if exitcode.Code(err) != c.exit || !strings.Contains(err.Error(), c.errHas) {
+				t.Errorf("%s: error %q exits %d; want exit %d and %s", c.name, err, exitcode.Code(err), c.exit, c.errHas)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got := checkCodes(an.Findings); !slices.Equal(got, c.want) {
+			t.Errorf("%s: findings = %v, want %v; findings: %+v", c.name, got, c.want, an.Findings)
+			continue
+		}
+		if len(an.Flips) != c.flips || findings.ExitCode(an.Findings, findings.FailOnBlocking) != c.exit {
+			t.Errorf("%s: flips = %+v, want %d; exit must be %d", c.name, an.Flips, c.flips, c.exit)
+		}
+	}
+}
