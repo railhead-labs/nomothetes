@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -20,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/nomothetes/nomothetes/api/v1alpha1"
+	"github.com/nomothetes/nomothetes/internal/envelope"
 	"github.com/nomothetes/nomothetes/internal/exitcode"
 	"github.com/nomothetes/nomothetes/internal/findings"
 	"github.com/nomothetes/nomothetes/internal/kinds"
@@ -516,7 +519,146 @@ func checkDedupe(fs []findings.Finding) []findings.Finding {
 	return out
 }
 
-// newCheckCmd is a placeholder until task M0.06-T14 adds the command.
+// newCheckCmd is `nomo check FILE... --context C`.
 func newCheckCmd(a *App) *cobra.Command {
-	return stubCommand(a, "check FILE... --context C", "Evaluate policies against a live cluster (read-only)", "M0.06")
+	var contextName, window string
+	var estimate bool
+	cmd := &cobra.Command{
+		Use:   "check FILE... --context C",
+		Short: "Evaluate policies against a live cluster (read-only)",
+		Long: `check renders each ManagedPolicy, ClusterManagedPolicy or raw Cilium policy in
+FILE... with the shared renderer and evaluates it against the cluster's
+CiliumEndpoints. It lists endpoint-directions whose default-deny changes
+(flips), endpoints where a candidate's allows apply at once (widening), and
+endpoint-ports where a candidate switches L7 filtering off (l7-bypass).
+check only reads. Its evidence label is "estimate".
+
+Exit codes: 0 pass, 1 blocking finding, 2 usage, 3 cannot evaluate,
+4 environment.`,
+		RunE: a.run(func(cmd *cobra.Command, args []string) error {
+			switch {
+			case estimate:
+				return exitcode.Usagef("--estimate replays recorded history; it arrives in milestone M5")
+			case cmd.Flags().Changed("window"):
+				return exitcode.Usagef("--window sets the --estimate window; it arrives in milestone M5")
+			case contextName == "":
+				return exitcode.Usagef("--context is required; nomo never uses the current context")
+			case len(args) == 0:
+				return exitcode.Usagef("check needs at least one FILE or DIR")
+			}
+			docs, err := manifest.ReadPaths(args)
+			if err != nil {
+				return err
+			}
+			if len(docs) == 0 {
+				return exitcode.Usagef("no YAML or JSON documents found in %s", strings.Join(args, " "))
+			}
+			k, err := a.NewKube(contextName)
+			if err != nil {
+				return err
+			}
+			res, err := gatherCheck(cmd.Context(), a, k, docs)
+			if err != nil {
+				return err
+			}
+			env := checkEnvelope(res, contextName)
+			env.SetExitFromFindings(a.FailOn)
+			k.Warnings.DrainInto(env)
+			return a.Emit(env, checkTable(env))
+		}),
+	}
+	f := cmd.Flags()
+	f.StringVar(&contextName, "context", "", "kubeconfig context to evaluate against (required)")
+	f.BoolVar(&estimate, "estimate", false, "replay recorded history (milestone M5; not available yet)")
+	f.StringVar(&window, "window", "", "history window for --estimate (milestone M5; not available yet)")
+	return cmd
+}
+
+// checkItem is one CheckResult item. Type is "flip", "widening" or
+// "l7-bypass". Strings from the cluster or the policy files sit in Observed.
+type checkItem struct {
+	Type      string        `json:"type"`
+	Direction string        `json:"direction,omitempty"`
+	Before    *bool         `json:"before,omitempty"` // flip: default-deny before the change
+	After     *bool         `json:"after,omitempty"`  // flip: default-deny after the change
+	Port      int32         `json:"port,omitempty"`
+	Protocol  string        `json:"protocol,omitempty"`
+	Identity  int64         `json:"identity,omitempty"`
+	Observed  checkObserved `json:"observed"`
+}
+
+type checkObserved struct {
+	Namespace string `json:"namespace,omitempty"` // the endpoint's namespace
+	Endpoint  string `json:"endpoint,omitempty"`  // the CiliumEndpoint name
+	Candidate string `json:"candidate,omitempty"` // candidate child name
+}
+
+// checkEnvelope builds the CheckResult envelope. Complete is false when any
+// finding is inconclusive.
+func checkEnvelope(res *checkResult, contextName string) *envelope.Envelope {
+	env := envelope.New("CheckResult", envelope.Estimate, envelope.DataPathAPIServer)
+	env.Context = contextName
+	an := res.Analysis
+	for _, f := range an.Flips {
+		before, after := f.Before, f.After
+		env.Items = append(env.Items, checkItem{Type: "flip", Direction: string(f.Direction), Before: &before, After: &after,
+			Identity: f.Endpoint.Identity, Observed: checkObserved{Namespace: f.Endpoint.Namespace, Endpoint: f.Endpoint.Name}})
+	}
+	for _, w := range an.Widening {
+		env.Items = append(env.Items, checkItem{Type: "widening", Direction: string(w.Direction), Identity: w.Endpoint.Identity,
+			Observed: checkObserved{Namespace: w.Endpoint.Namespace, Endpoint: w.Endpoint.Name, Candidate: w.Candidate}})
+	}
+	for _, b := range an.L7Bypass {
+		env.Items = append(env.Items, checkItem{Type: "l7-bypass", Direction: string(b.Direction), Port: b.Port, Protocol: b.Protocol,
+			Identity: b.Endpoint.Identity, Observed: checkObserved{Namespace: b.Endpoint.Namespace, Endpoint: b.Endpoint.Name, Candidate: b.Candidate}})
+	}
+	env.Findings = append(env.Findings, an.Findings...)
+	for _, f := range an.Findings {
+		if f.Severity == findings.Inconclusive {
+			env.Complete = false
+		}
+	}
+	return env
+}
+
+func checkPosture(defaultDeny bool) string {
+	if defaultDeny {
+		return "default-deny"
+	}
+	return "allow-all"
+}
+
+// checkTable prints the items of a CheckResult envelope. Emit adds the findings.
+func checkTable(env *envelope.Envelope) TableFunc {
+	return func(w io.Writer) error {
+		var flips, widening, bypass []checkItem
+		for _, it := range env.Items {
+			ci, ok := it.(checkItem)
+			if !ok {
+				continue
+			}
+			switch ci.Type {
+			case "flip":
+				flips = append(flips, ci)
+			case "widening":
+				widening = append(widening, ci)
+			case "l7-bypass":
+				bypass = append(bypass, ci)
+			}
+		}
+		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		fmt.Fprintf(tw, "Default-deny flips: %d\n", len(flips))
+		for _, f := range flips {
+			fmt.Fprintf(tw, "  %s\t%s/%s\t%s -> %s\n", f.Direction, f.Observed.Namespace, f.Observed.Endpoint, checkPosture(*f.Before), checkPosture(*f.After))
+		}
+		fmt.Fprintf(tw, "Widening, candidate allows that apply at once: %d\n", len(widening))
+		for _, x := range widening {
+			fmt.Fprintf(tw, "  %s\t%s/%s\tcandidate %s\n", x.Direction, x.Observed.Namespace, x.Observed.Endpoint, x.Observed.Candidate)
+		}
+		fmt.Fprintf(tw, "L7 bypass, L7 filtering off during evaluation: %d\n", len(bypass))
+		for _, x := range bypass {
+			fmt.Fprintf(tw, "  %s\t%s/%s\t%d/%s\tcandidate %s\n", x.Direction, x.Observed.Namespace, x.Observed.Endpoint, x.Port, x.Protocol, x.Observed.Candidate)
+		}
+		return tw.Flush()
+	}
 }
