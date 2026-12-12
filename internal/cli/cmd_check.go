@@ -1,8 +1,519 @@
 package cli
 
-import "github.com/spf13/cobra"
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
 
-// newCheckCmd is a placeholder. Work package M0.06 replaces this whole file.
+	"github.com/spf13/cobra"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/nomothetes/nomothetes/api/v1alpha1"
+	"github.com/nomothetes/nomothetes/internal/exitcode"
+	"github.com/nomothetes/nomothetes/internal/findings"
+	"github.com/nomothetes/nomothetes/internal/kinds"
+	"github.com/nomothetes/nomothetes/internal/manifest"
+	"github.com/nomothetes/nomothetes/internal/nomoinfo"
+	"github.com/nomothetes/nomothetes/internal/render"
+	"github.com/nomothetes/nomothetes/internal/selector"
+)
+
+// checkCEPGVR is the CiliumEndpoint resource.
+var checkCEPGVR = schema.GroupVersionResource{Group: "cilium.io", Version: "v2", Resource: "ciliumendpoints"}
+
+// checkTieredGroup serves the network-policy-api kinds whose presence makes
+// check refuse (design §6).
+const checkTieredGroup = "policy.networking.k8s.io"
+
+// checkTieredResources are those kinds: AdminNetworkPolicy,
+// BaselineAdminNetworkPolicy and ClusterNetworkPolicy (Cilium 1.20 reads
+// v1alpha2). check finds their served versions through discovery.
+var checkTieredResources = []string{"adminnetworkpolicies", "baselineadminnetworkpolicies", "clusternetworkpolicies"}
+
+// checkDoc identifies the policy document a rendered child came from.
+type checkDoc struct {
+	File      string
+	Line      int
+	Kind      string // ManagedPolicy, ClusterManagedPolicy, or a raw Cilium kind
+	Namespace string
+	Name      string
+}
+
+// checkChild is one rendered child and its document.
+type checkChild struct {
+	Child *render.Child
+	Doc   checkDoc
+}
+
+// checkResult is everything one check run gathered and computed.
+type checkResult struct {
+	Analysis  *selector.Analysis
+	Config    selector.Config
+	Endpoints []selector.Endpoint // nil when the run cannot evaluate
+	Children  []checkChild
+}
+
+// runCheck evaluates docs against the cluster behind k: it reads
+// nomothetes-info from a.OperatorNamespace, the CiliumEndpoints, CNPs, CCNPs,
+// NetworkPolicies and tiered-policy objects, renders each MP or CMP with
+// render.Render and calls selector.Analyze. `check` (M0.06) and `plan`
+// (M0.07) both call it.
+//
+// Findings name the policy document (File, Line, Kind, Namespace, Name).
+// Besides selector.Analyze's codes, runCheck reports SPEC-001 for a document
+// that does not parse, SPEC-003 for one the renderer refuses, CNP-013 and
+// CNP-014 for removed or deprecated L7 rule types, and EVAL-001, EVAL-002 or
+// EVAL-004 when the cluster cannot be evaluated. A document that is neither an
+// MP, a CMP nor a raw cilium.io/v2 CNP or CCNP is skipped. An MP or raw CNP
+// without metadata.namespace, a document without metadata.name, or a CMP with
+// metadata.namespace is a usage error. A nomothetes-info that
+// nomoinfo.FromConfigMap cannot read, another schema included, is an
+// environment error (exit 4) that no consent clears (design §10 and §16.3
+// item 4).
+//
+// runCheck applies no consent: every finding it returns has Consented false.
+// plan applies --accept with findings.ApplyConsents and writes a plan file
+// when findings.Cleared holds. Every inconclusive finding runCheck returns is
+// EVAL-001 to EVAL-004, which findings.ConsentInconclusive clears (design
+// §16.3 item 4); a cleared result still exits 3.
+func runCheck(ctx context.Context, a *App, k *Kube, docs []manifest.Document) (*selector.Analysis, error) {
+	res, err := gatherCheck(ctx, a, k, docs)
+	if err != nil {
+		return nil, err
+	}
+	return res.Analysis, nil
+}
+
+// gatherCheck is runCheck plus the data `check --explain-selector` needs. It
+// only reads. When any finding is inconclusive it evaluates no endpoint:
+// refuse rather than guess (design principle 6).
+func gatherCheck(ctx context.Context, a *App, k *Kube, docs []manifest.Document) (*checkResult, error) {
+	res := &checkResult{}
+	info, fs, err := checkReadInfo(ctx, a, k)
+	if err != nil {
+		return nil, err
+	}
+	minor := 0
+	var protected []string
+	if info != nil {
+		minor = nomoinfo.CiliumMinor(info.Cilium.Version)
+		cfg, cfgFindings := selector.ConfigFromInfo(info.Cilium.Config, minor)
+		res.Config = cfg
+		fs = append(fs, cfgFindings...)
+		protected = info.ProtectedNamespaces
+		if off, _ := nomoinfo.ParseBool(info.Cilium.Config.DisableEndpointCRD); off {
+			fs = append(fs, findings.New(findings.EVAL002, findings.Observed{Detail: "cilium-config disable-endpoint-crd is true"}))
+		}
+	}
+	live, err := checkListPolicies(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	eps, epFindings, err := checkListEndpoints(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	fs = append(fs, epFindings...)
+	tiered, tieredFindings, err := checkTiered(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	fs = append(fs, tieredFindings...)
+	children, replace, docFindings, err := checkRender(ctx, k, docs, live, minor)
+	if err != nil {
+		return nil, err
+	}
+	fs = append(fs, docFindings...)
+	if slices.ContainsFunc(fs, func(f findings.Finding) bool { return f.Severity == findings.Inconclusive }) {
+		eps = nil
+	}
+	add := make([]*render.Child, len(children))
+	for i, c := range children {
+		add[i] = c.Child
+	}
+	an, err := selector.Analyze(selector.AnalyzeInput{
+		Config:                res.Config,
+		Endpoints:             eps,
+		Live:                  live,
+		Replace:               replace,
+		Add:                   add,
+		TieredPoliciesPresent: tiered,
+		ProtectedNamespaces:   protected,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range children {
+		fs = append(fs, checkL7TypeFindings(c, minor)...)
+	}
+	fs = append(fs, checkRelabel(an.Findings, children)...)
+	an.Findings = checkDedupe(fs)
+	res.Analysis, res.Endpoints, res.Children = an, eps, children
+	return res, nil
+}
+
+// checkReadInfo reads nomothetes-info. A missing or stale ConfigMap is
+// EVAL-004 and returns no Info. A ConfigMap that nomoinfo.FromConfigMap
+// cannot read is an environment error (exit 4), never EVAL-004: another
+// schema is CLI/operator skew outside N and N-1 (design §10), which no
+// consent clears (design §16.3 item 4), and bad JSON is a fault to fix, not
+// a gap in what check can see. Returning an error, not a finding, means plan
+// has nothing that --accept inconclusive could clear. Any other read error
+// (for example a missing nomothetes-view-info binding) is an environment
+// error too.
+func checkReadInfo(ctx context.Context, a *App, k *Kube) (*nomoinfo.Info, []findings.Finding, error) {
+	eval004 := func(detail string) []findings.Finding {
+		return []findings.Finding{findings.New(findings.EVAL004, findings.Observed{Namespace: a.OperatorNamespace, Name: nomoinfo.Name, Detail: detail})}
+	}
+	cm, err := k.Clientset.CoreV1().ConfigMaps(a.OperatorNamespace).Get(ctx, nomoinfo.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, eval004("ConfigMap not found; is the Nomothetes operator installed?"), nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("read ConfigMap %s/%s (needs the nomothetes-view-info Role): %w", a.OperatorNamespace, nomoinfo.Name, err)
+	}
+	info, err := nomoinfo.FromConfigMap(cm)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read ConfigMap %s/%s: %w (CLI/operator skew beyond N and N-1 is unsupported; no consent clears this)", a.OperatorNamespace, nomoinfo.Name, err)
+	}
+	if info.Stale(a.Now()) {
+		return nil, eval004("last updated " + info.UpdatedAt.UTC().Format(time.RFC3339) + "; the operator may be down"), nil
+	}
+	return info, nil, nil
+}
+
+func checkList(ctx context.Context, k *Kube, gvr schema.GroupVersionResource, limit int64) ([]*unstructured.Unstructured, error) {
+	l, err := k.Dynamic.Resource(gvr).List(ctx, metav1.ListOptions{Limit: limit})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*unstructured.Unstructured, len(l.Items))
+	for i := range l.Items {
+		out[i] = &l.Items[i]
+	}
+	return out, nil
+}
+
+// checkListPolicies lists every CNP, CCNP and NetworkPolicy. Cilium kinds
+// that are not served are an environment error: check needs Cilium.
+func checkListPolicies(ctx context.Context, k *Kube) (selector.Policies, error) {
+	var p selector.Policies
+	for _, kind := range []kinds.Kind{kinds.CiliumNetworkPolicy, kinds.CiliumClusterwideNetworkPolicy} {
+		items, err := checkList(ctx, k, kind.GVR(), 0)
+		if apierrors.IsNotFound(err) {
+			return p, fmt.Errorf("%s %s is not served; check needs Cilium", kind.APIVersion(), kind.Kind)
+		}
+		if err != nil {
+			return p, fmt.Errorf("list %s: %w", kind.Resource, err)
+		}
+		p.Cilium = append(p.Cilium, items...)
+	}
+	nps, err := k.Clientset.NetworkingV1().NetworkPolicies(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return p, fmt.Errorf("list networkpolicies: %w", err)
+	}
+	for i := range nps.Items {
+		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&nps.Items[i])
+		if err != nil {
+			return p, err
+		}
+		u := &unstructured.Unstructured{Object: m}
+		u.SetAPIVersion("networking.k8s.io/v1")
+		u.SetKind("NetworkPolicy")
+		p.NetworkPolicies = append(p.NetworkPolicies, u)
+	}
+	return p, nil
+}
+
+// checkListEndpoints lists the CiliumEndpoints, sorted by namespace and name.
+// Endpoints without an identity yet are skipped. A CiliumEndpoint resource
+// that is not served or cannot be listed is EVAL-002 ("disabled or
+// unreadable"); any other list error is an environment error.
+func checkListEndpoints(ctx context.Context, k *Kube) ([]selector.Endpoint, []findings.Finding, error) {
+	items, err := checkList(ctx, k, checkCEPGVR, 0)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, []findings.Finding{findings.New(findings.EVAL002, findings.Observed{Detail: "cilium.io/v2 CiliumEndpoint is not served"})}, nil
+	case apierrors.IsForbidden(err):
+		return nil, []findings.Finding{findings.New(findings.EVAL002, findings.Observed{Detail: "cannot list ciliumendpoints.cilium.io: forbidden"})}, nil
+	case err != nil:
+		return nil, nil, fmt.Errorf("list ciliumendpoints: %w", err)
+	}
+	eps := []selector.Endpoint{}
+	for _, it := range items {
+		e, err := selector.EndpointFromCEP(it)
+		if errors.Is(err, selector.ErrNoIdentity) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		eps = append(eps, e)
+	}
+	slices.SortFunc(eps, func(x, y selector.Endpoint) int {
+		return cmp.Or(cmp.Compare(x.Namespace, y.Namespace), cmp.Compare(x.Name, y.Name))
+	})
+	return eps, nil, nil
+}
+
+// checkTiered reports whether any tiered network-policy-api object exists. It
+// reads discovery for the served versions of checkTieredGroup and lists each
+// served tiered kind once, at the version discovery reports, so a kind served
+// at a version check has never seen still counts. A kind that is not served is
+// skipped. A served kind that cannot be listed, or a group version discovery
+// cannot read, is EVAL-001: check cannot rule tiered policies out.
+func checkTiered(ctx context.Context, k *Kube) (bool, []findings.Finding, error) {
+	disc := k.Clientset.Discovery()
+	groups, err := disc.ServerGroups()
+	if err != nil {
+		return false, nil, fmt.Errorf("discovery: %w", err)
+	}
+	present := false
+	var fs []findings.Finding
+	listed := map[string]bool{}
+	for _, g := range groups.Groups {
+		if g.Name != checkTieredGroup {
+			continue
+		}
+		for _, v := range g.Versions {
+			rl, err := disc.ServerResourcesForGroupVersion(v.GroupVersion)
+			if err != nil {
+				fs = append(fs, findings.New(findings.EVAL001, findings.Observed{Detail: "cannot discover " + v.GroupVersion + ": " + err.Error()}))
+				continue
+			}
+			for _, r := range rl.APIResources {
+				if !slices.Contains(checkTieredResources, r.Name) || listed[r.Name] {
+					continue
+				}
+				listed[r.Name] = true
+				items, err := checkList(ctx, k, schema.GroupVersionResource{Group: checkTieredGroup, Version: v.Version, Resource: r.Name}, 1)
+				switch {
+				case apierrors.IsNotFound(err): // removed since discovery
+				case apierrors.IsForbidden(err):
+					fs = append(fs, findings.New(findings.EVAL001, findings.Observed{Detail: "cannot list " + r.Name + "." + checkTieredGroup + ": forbidden"}))
+				case err != nil:
+					return false, nil, fmt.Errorf("list %s: %w", r.Name, err)
+				case len(items) > 0:
+					present = true
+				}
+			}
+		}
+	}
+	return present, fs, nil
+}
+
+// checkRender renders every policy document. It returns the children, the
+// live objects they replace, and SPEC-001 and SPEC-003 findings.
+func checkRender(ctx context.Context, k *Kube, docs []manifest.Document, live selector.Policies, minor int) ([]checkChild, []*unstructured.Unstructured, []findings.Finding, error) {
+	var children []checkChild
+	var replace []*unstructured.Unstructured
+	var fs []findings.Finding
+	for _, d := range docs {
+		if d.Err != nil {
+			f := findings.New(findings.SPEC001, findings.Observed{File: d.Path, Detail: d.Err.Error()})
+			f.Line = d.Line
+			fs = append(fs, f)
+			continue
+		}
+		owner, spec, doc, ok, err := checkSource(ctx, k, d)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if !ok {
+			continue
+		}
+		r, err := render.Render(owner, spec, render.Options{CiliumMinor: minor})
+		if render.IsInvalidSpec(err) {
+			f := findings.New(findings.SPEC003, findings.Observed{File: doc.File, Kind: doc.Kind, Namespace: doc.Namespace, Name: doc.Name, Detail: err.Error()})
+			f.Line = doc.Line
+			fs = append(fs, f)
+			continue
+		}
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("%s:%d: render: %w", doc.File, doc.Line, err)
+		}
+		for _, c := range r.Children() {
+			children = append(children, checkChild{Child: c, Doc: doc})
+		}
+		replace = append(replace, checkReplaced(live, owner, r, d.Policy != nil)...)
+	}
+	return children, replace, fs, nil
+}
+
+// checkSource returns the owner and spec to render for one document. An MP or
+// CMP renders as written; its owner uid comes from the live object. The
+// candidate's spec.log.value carries that uid and its name follows its content
+// hash, so candidate names match the operator's. An MP or CMP not yet in the
+// cluster renders with no uid, so its candidate name is provisional. A raw
+// cilium.io/v2 CNP or CCNP renders as the resource of an MP or CMP with the
+// same name. ok is false for any other document.
+func checkSource(ctx context.Context, k *Kube, d manifest.Document) (owner render.Owner, spec *v1alpha1.ManagedPolicySpec, doc checkDoc, ok bool, err error) {
+	doc = checkDoc{File: d.Path, Line: d.Line}
+	if p := d.Policy; p != nil {
+		doc.Kind, doc.Namespace, doc.Name = p.PolicyKind(), p.GetNamespace(), p.GetName()
+		switch {
+		case p.GetName() == "":
+			return owner, nil, doc, false, exitcode.Usagef("%s:%d: %s needs metadata.name", d.Path, d.Line, p.PolicyKind())
+		case p.ClusterScoped() && p.GetNamespace() != "":
+			return owner, nil, doc, false, exitcode.Usagef("%s:%d: %s %s must not set metadata.namespace", d.Path, d.Line, p.PolicyKind(), p.GetName())
+		case !p.ClusterScoped() && p.GetNamespace() == "":
+			return owner, nil, doc, false, exitcode.Usagef("%s:%d: %s %s needs metadata.namespace", d.Path, d.Line, p.PolicyKind(), p.GetName())
+		}
+		owner = render.OwnerOf(p)
+		livePolicy := v1alpha1.NewPolicyObject(p.PolicyKind())
+		err := k.Client.Get(ctx, client.ObjectKey{Namespace: p.GetNamespace(), Name: p.GetName()}, livePolicy)
+		switch {
+		case apierrors.IsNotFound(err):
+			owner.UID = ""
+		case err != nil:
+			return owner, nil, doc, false, fmt.Errorf("read %s %s: %w", p.PolicyKind(), p.GetName(), err)
+		default:
+			owner.UID = livePolicy.GetUID()
+		}
+		return owner, p.PolicySpec(), doc, true, nil
+	}
+	o := d.Object
+	if o == nil {
+		return owner, nil, doc, false, nil
+	}
+	kind, known := kinds.Lookup(o.GetAPIVersion(), o.GetKind())
+	if !known || (kind.Kind != kinds.CiliumNetworkPolicy.Kind && kind.Kind != kinds.CiliumClusterwideNetworkPolicy.Kind) {
+		return owner, nil, doc, false, nil
+	}
+	doc.Kind, doc.Namespace, doc.Name = o.GetKind(), o.GetNamespace(), o.GetName()
+	if o.GetName() == "" {
+		return owner, nil, doc, false, exitcode.Usagef("%s:%d: %s needs metadata.name", d.Path, d.Line, o.GetKind())
+	}
+	owner = render.Owner{Kind: v1alpha1.KindClusterManagedPolicy, Name: o.GetName()}
+	if kind.Namespaced {
+		if o.GetNamespace() == "" {
+			return owner, nil, doc, false, exitcode.Usagef("%s:%d: %s %s needs metadata.namespace", d.Path, d.Line, o.GetKind(), o.GetName())
+		}
+		owner.Kind, owner.Namespace = v1alpha1.KindManagedPolicy, o.GetNamespace()
+	}
+	return owner, &v1alpha1.ManagedPolicySpec{Resource: &runtime.RawExtension{Raw: d.JSON}}, doc, true, nil
+}
+
+// checkReplaced returns the live objects a change replaces: those carrying
+// the owner's label (MPs and CMPs only), and the object its primary would
+// overwrite.
+func checkReplaced(live selector.Policies, owner render.Owner, r *render.Result, managed bool) []*unstructured.Unstructured {
+	children := r.Children()
+	if len(children) == 0 {
+		return nil
+	}
+	kind := children[0].Object.GetKind()
+	var out []*unstructured.Unstructured
+	for _, o := range live.Cilium {
+		if o.GetKind() != kind || o.GetNamespace() != owner.Namespace {
+			continue
+		}
+		owned := managed && o.GetLabels()[v1alpha1.LabelOwner] == owner.LabelValue()
+		overwritten := r.Primary != nil && o.GetName() == r.Primary.Object.GetName()
+		if owned || overwritten {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// checkL7TypeFindings returns CNP-013 when a child uses an L7 rule type that
+// this Cilium minor removed (Kafka, l7proto and l7 are gone in 1.20), and
+// CNP-014 when the type is only deprecated (1.18 and 1.19). An unknown minor
+// counts as the newest.
+func checkL7TypeFindings(c checkChild, minor int) []findings.Finding {
+	types := checkL7Types(c.Child.Object)
+	if len(types) == 0 {
+		return nil
+	}
+	code := findings.CNP014
+	if minor == 0 || minor >= 20 {
+		code = findings.CNP013
+	}
+	f := findings.New(code, findings.Observed{File: c.Doc.File, Kind: c.Doc.Kind, Namespace: c.Doc.Namespace, Name: c.Doc.Name, Detail: strings.Join(types, ", ")})
+	f.Line = c.Doc.Line
+	return []findings.Finding{f}
+}
+
+// checkL7Types lists the Kafka, l7proto and l7 rule types in o's allow rules.
+func checkL7Types(o *unstructured.Unstructured) []string {
+	seen := map[string]bool{}
+	rules := []any{o.Object["spec"]}
+	if specs, ok := o.Object["specs"].([]any); ok {
+		rules = append(rules, specs...)
+	}
+	for _, r := range rules {
+		rm, _ := r.(map[string]any)
+		for _, dir := range []string{"ingress", "egress"} {
+			entries, _ := rm[dir].([]any)
+			for _, e := range entries {
+				em, _ := e.(map[string]any)
+				ports, _ := em["toPorts"].([]any)
+				for _, p := range ports {
+					pm, _ := p.(map[string]any)
+					l7, _ := pm["rules"].(map[string]any)
+					if list, _ := l7["kafka"].([]any); len(list) > 0 {
+						seen["kafka"] = true
+					}
+					if s, _ := l7["l7proto"].(string); s != "" {
+						seen["l7proto"] = true
+					}
+					if list, _ := l7["l7"].([]any); len(list) > 0 {
+						seen["l7"] = true
+					}
+				}
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
+}
+
+// checkRelabel points findings that name a rendered child at the child's
+// document, so they name the policy file and the ignore file can match them.
+func checkRelabel(fs []findings.Finding, children []checkChild) []findings.Finding {
+	byChild := map[string]checkDoc{}
+	for _, c := range children {
+		o := c.Child.Object
+		byChild[o.GetKind()+"/"+o.GetNamespace()+"/"+o.GetName()] = c.Doc
+	}
+	out := slices.Clone(fs)
+	for i, f := range out {
+		d, ok := byChild[f.Observed.Kind+"/"+f.Observed.Namespace+"/"+f.Observed.Name]
+		if !ok {
+			continue
+		}
+		out[i].Observed = findings.Observed{File: d.File, Kind: d.Kind, Namespace: d.Namespace, Name: d.Name, Detail: f.Observed.Detail}
+		out[i].Line = d.Line
+	}
+	return out
+}
+
+// checkDedupe drops repeated findings, such as CNP-003 for both children of
+// one policy. It never returns nil.
+func checkDedupe(fs []findings.Finding) []findings.Finding {
+	seen := map[string]bool{}
+	out := []findings.Finding{}
+	for _, f := range fs {
+		key := fmt.Sprintf("%s|%d|%#v", f.Code, f.Line, f.Observed)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// newCheckCmd is a placeholder until task M0.06-T14 adds the command.
 func newCheckCmd(a *App) *cobra.Command {
 	return stubCommand(a, "check FILE... --context C", "Evaluate policies against a live cluster (read-only)", "M0.06")
 }
