@@ -84,6 +84,9 @@ func TestEvaluate(t *testing.T) {
 		{"NetworkPolicy egress", Config{NonDefaultDenyPolicies: true, K8sNetworkPolicy: true}, func(t *testing.T) Policies {
 			return Policies{NetworkPolicies: []*unstructured.Unstructured{knp(t, "blog", "n", `{podSelector: {}, policyTypes: [Egress]}`)}}
 		}, []string{"--", "--", "-e", "ie", "--"}},
+		{"invalid live NetworkPolicy is skipped", Config{NonDefaultDenyPolicies: true, K8sNetworkPolicy: true}, func(t *testing.T) Policies {
+			return Policies{NetworkPolicies: []*unstructured.Unstructured{knp(t, "shop", "n", `{podSelector: {matchExpressions: [{key: app, operator: In}]}, policyTypes: [Ingress, Egress]}`)}}
+		}, []string{"--", "--", "--", "ie", "--"}},
 		{"NetworkPolicy ignored when enable-k8s-networkpolicy is off", nddOn, func(t *testing.T) Policies {
 			return Policies{NetworkPolicies: []*unstructured.Unstructured{knp(t, "shop", "n", `{podSelector: {}}`)}}
 		}, []string{"--", "--", "--", "ie", "--"}},

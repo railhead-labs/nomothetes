@@ -328,8 +328,12 @@ func TestRunCheckEnvironmentErrors(t *testing.T) {
 		f := standardFixture(t)
 		edit(&f)
 		docs, _ := checkDocs(t, apiIngressMP)
-		if _, err := runCheck(context.Background(), testCheckApp(), f.kube(t), docs); err == nil || exitcode.Code(err) != exitcode.Environment {
+		an, err := runCheck(context.Background(), testCheckApp(), f.kube(t), docs)
+		if err == nil || exitcode.Code(err) != exitcode.Environment {
 			t.Errorf("%s: runCheck must fail with an environment error (exit 4), got %v", name, err)
+		}
+		if an != nil && len(an.Findings) > 0 {
+			t.Errorf("%s: an environment error must come with no findings, got %v", name, checkCodes(an.Findings))
 		}
 	}
 }
@@ -591,6 +595,11 @@ func TestRunCheckInfoSkew(t *testing.T) {
 				t.Errorf("%s: findings = %v; want an environment error (exit 4) that no consent clears", c.name, checkCodes(an.Findings))
 			} else if exitcode.Code(err) != c.exit || !strings.Contains(err.Error(), c.errHas) {
 				t.Errorf("%s: error %q exits %d; want exit %d and %s", c.name, err, exitcode.Code(err), c.exit, c.errHas)
+			}
+			// An environment error is not a finding (design §16.3 item 4),
+			// so it must not also carry findings that a consent could clear.
+			if err != nil && an != nil && len(an.Findings) > 0 {
+				t.Errorf("%s: an environment error must come with a nil analysis or no findings, got %v", c.name, checkCodes(an.Findings))
 			}
 			continue
 		}

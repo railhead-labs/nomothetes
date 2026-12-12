@@ -64,3 +64,21 @@ func TestLookup(t *testing.T) {
 		}
 	}
 }
+
+// A key with source "any" that meets the same key under two sources gets the
+// first label in order, whatever its source (Cilium's LabelArray.LookupLabel).
+func TestLookupAnyReturnsTheFirstMatch(t *testing.T) {
+	cases := []struct {
+		labels []string
+		want   string
+	}{
+		{[]string{"container:app=web", "k8s:app=api"}, "web"},
+		{[]string{"k8s:app=api", "unspec:app=web"}, "api"},
+	}
+	for _, c := range cases {
+		v, ok := lookup(parseLabels(c.labels), label{source: sourceAny, key: "app"})
+		if !ok || v != c.want {
+			t.Errorf("lookup(any:app) in %q = %q, %v; want %q, true", c.labels, v, ok, c.want)
+		}
+	}
+}

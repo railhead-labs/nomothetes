@@ -114,6 +114,18 @@ func TestPeerSelectorScoping(t *testing.T) {
 			[]string{"reserved:host In []"}},
 		{"local cluster is added", sel(map[string]any{"app": "web"}), "shop", local, false,
 			[]string{"any:app In [web]", "k8s:io.cilium.k8s.policy.cluster In [c1]", "k8s:io.kubernetes.pod.namespace In [shop]"}},
+		{"explicit k8s: cluster key stops the local cluster", sel(map[string]any{"app": "web", "k8s:io.cilium.k8s.policy.cluster": "c2"}), "shop", local, false,
+			[]string{"any:app In [web]", "k8s:io.cilium.k8s.policy.cluster In [c2]", "k8s:io.kubernetes.pod.namespace In [shop]"}},
+		{"explicit any: cluster key stops the local cluster", sel(map[string]any{"app": "web", "io.cilium.k8s.policy.cluster": "c2"}), "shop", local, false,
+			[]string{"any:app In [web]", "any:io.cilium.k8s.policy.cluster In [c2]", "k8s:io.kubernetes.pod.namespace In [shop]"}},
+		{"CNP peer on k8s: namespace labels gets no namespace", sel(map[string]any{"k8s:io.cilium.k8s.namespace.labels.team": "a"}), "shop", Config{}, false,
+			[]string{"k8s:io.cilium.k8s.namespace.labels.team In [a]"}},
+		{"namespace key in matchExpressions keeps it", sel(nil, map[string]any{"key": "io.kubernetes.pod.namespace", "operator": "In", "values": []any{"kube-system"}}), "shop", Config{}, false,
+			[]string{"any:io.kubernetes.pod.namespace In [kube-system]"}},
+		{"k8s: namespace key in matchExpressions keeps it", sel(nil, map[string]any{"key": "k8s:io.kubernetes.pod.namespace", "operator": "In", "values": []any{"kube-system"}}), "shop", Config{}, false,
+			[]string{"k8s:io.kubernetes.pod.namespace In [kube-system]"}},
+		{"reserved key in matchExpressions is used as written", sel(nil, map[string]any{"key": "reserved:host", "operator": "Exists"}), "shop", local, false,
+			[]string{"reserved:host Exists"}},
 	}
 	for _, c := range cases {
 		es, err := peerSelector(c.raw, c.ns, c.cfg, c.matchesInit)

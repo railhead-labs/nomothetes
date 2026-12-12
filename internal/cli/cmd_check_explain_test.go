@@ -2,6 +2,8 @@ package cli
 
 import (
 	"encoding/json"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -109,5 +111,52 @@ spec:
 		if it.Type == "selector" {
 			t.Fatalf("a child Analyze skipped must get no selector items:\n%s", out)
 		}
+	}
+}
+
+// --explain-selector lists an endpoint only when the selector matched it or
+// missed it by exactly one requirement. blog/web-2 misses both the app and
+// the namespace requirement, so it is not listed; blog/api-2 misses only the
+// namespace and is.
+func TestCheckCommandExplainSelectorSkipsEndpointsMissingTwoRequirements(t *testing.T) {
+	_, path := checkDocs(t, apiIngressMP)
+	f := standardFixture(t)
+	f.dynamic = append(f.dynamic,
+		checkCEP("blog", "api-2", 1003, "k8s:app=api"),
+		checkCEP("blog", "web-2", 1004, "k8s:app=web"),
+	)
+	_, out, _ := runCheckCommand(t, f.kube(t), path, "--context", "c", "--explain-selector", "-o", "json")
+	var env struct {
+		Items []struct {
+			Type     string `json:"type"`
+			Observed struct {
+				Namespace    string `json:"namespace"`
+				Endpoint     string `json:"endpoint"`
+				Requirements []struct {
+					Met bool `json:"met"`
+				} `json:"requirements"`
+			} `json:"observed"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	var got []string
+	for _, it := range env.Items {
+		if it.Type != "selector" {
+			continue
+		}
+		missed := 0
+		for _, r := range it.Observed.Requirements {
+			if !r.Met {
+				missed++
+			}
+		}
+		got = append(got, it.Observed.Namespace+"/"+it.Observed.Endpoint+" missed "+strconv.Itoa(missed))
+	}
+	slices.Sort(got)
+	want := []string{"blog/api-2 missed 1", "shop/api-1 missed 0", "shop/web-1 missed 1"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("selector items = %q, want %q\n%s", got, want, out)
 	}
 }

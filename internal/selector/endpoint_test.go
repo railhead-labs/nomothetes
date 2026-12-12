@@ -42,6 +42,19 @@ func TestEndpointFromCEPWithoutIdentity(t *testing.T) {
 	}
 }
 
+// Cilium drops an identity id of 0 from status.identity (omitempty), so an
+// identity without an id is no identity yet.
+func TestEndpointFromCEPIdentityWithoutID(t *testing.T) {
+	c := cep("shop", "new-1", 1, "k8s:app=api", "k8s:io.kubernetes.pod.namespace=shop")
+	unstructured.RemoveNestedField(c.Object, "status", "identity", "id")
+	if _, found, _ := unstructured.NestedMap(c.Object, "status", "identity"); !found {
+		t.Fatal("the fixture must keep status.identity")
+	}
+	if _, err := EndpointFromCEP(c); !errors.Is(err, ErrNoIdentity) {
+		t.Fatalf("err = %v, want ErrNoIdentity", err)
+	}
+}
+
 func TestEndpointFromCEPRejects(t *testing.T) {
 	wrongKind := cep("shop", "a", 1)
 	wrongKind.SetKind("Pod")

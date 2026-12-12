@@ -194,6 +194,16 @@ func TestAnalyzeShadowUnsafe(t *testing.T) {
 	if !slices.Contains(findingCodes(a), findings.CNP012) {
 		t.Fatalf("findings = %v, want CNP-012", findingCodes(a))
 	}
+	// With the option off, Rule.Sanitize forces the candidate's ingress to
+	// default-deny, so it would flip api-1 if it counted. Candidates never
+	// count toward default-deny.
+	if len(a.Flips) != 0 {
+		t.Fatalf("a candidate in Add must flip nothing: %q", flipStrings(a.Flips))
+	}
+	a = mustAnalyze(t, AnalyzeInput{Add: []*render.Child{candidate(t, "shop", "api-nmt-c0a1b2c", apiIngressFromWeb)}})
+	if slices.Contains(findingCodes(a), findings.CNP012) || len(a.Flips) != 0 {
+		t.Fatalf("enable-non-default-deny-policies true: findings = %v, flips = %q; want no CNP-012 and no flips", findingCodes(a), flipStrings(a.Flips))
+	}
 }
 
 func TestAnalyzeProtected(t *testing.T) {
@@ -362,11 +372,30 @@ func TestAnalyzeDNSCandidatesFollowNonDefaultDeny(t *testing.T) {
 		if got := slices.Contains(findingCodes(a), findings.CNP002); got == ndd {
 			t.Errorf("enable-non-default-deny-policies %v: CNP-002 = %v (findings %v)", ndd, got, findingCodes(a))
 		}
+		// With the setting false, Rule.Sanitize makes the live candidate
+		// enforce, so api-1 is egress default-deny before the change, nothing
+		// flips and CNP-002 cannot show whether its DNS allow counts.
+		// TestAnalyzeFQDNCandidatesFollowNonDefaultDeny pins that case.
 		live := candidate(t, "shop", "other-nmt-c0a1b2c", cand).Object
 		a = mustAnalyze(t, AnalyzeInput{Config: cfg, Live: liveOf(live), Add: []*render.Child{primary(t, "shop", "api", prim)}})
 		if got := slices.Contains(findingCodes(a), findings.CNP002); ndd && got {
 			t.Errorf("enable-non-default-deny-policies true: a live candidate's DNS allow must count (findings %v)", findingCodes(a))
 		}
+	}
+}
+
+// A live candidate that the change removes through Replace (here the policy
+// drops its candidate) is gone after the change, so its DNS allow does not
+// count.
+func TestAnalyzeDNSExcludesReplacedLiveCandidate(t *testing.T) {
+	prim := `{endpointSelector: {matchLabels: {app: api}}, egress: [{toEndpoints: [{matchLabels: {app: db}}], toPorts: [{ports: [{port: "5432", protocol: TCP}]}]}]}`
+	live := candidate(t, "shop", "api-nmt-c0a1b2c", `{endpointSelector: {matchLabels: {app: api}}, egress: [`+kubeDNSUDP53+`]}`).Object
+	a := mustAnalyze(t, AnalyzeInput{Live: liveOf(live), Replace: []*unstructured.Unstructured{live}, Add: []*render.Child{primary(t, "shop", "api", prim)}})
+	if got, want := flipStrings(a.Flips), []string{"shop/api-1 egress on"}; !slices.Equal(got, want) {
+		t.Fatalf("flips = %q, want %q", got, want)
+	}
+	if got, want := findingCodes(a), []findings.Code{findings.CNP001, findings.CNP002}; !slices.Equal(got, want) {
+		t.Fatalf("findings = %v, want %v", got, want)
 	}
 }
 
