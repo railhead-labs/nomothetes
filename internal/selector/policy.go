@@ -251,10 +251,20 @@ func parseRule(m map[string]any, namespace string, cfg Config) (*rule, error) {
 }
 
 // parseAllow parses one allow entry. It returns nil when the entry allows
-// nothing: an empty entry ("- {}"), L3 fields that are all empty, or toPorts
-// entries that all lack ports with no icmps. An empty toFQDNs, toGroups,
-// fromGroups or toServices list is not an L3 field, because Cilium treats it
-// as missing.
+// nothing: an empty entry ("- {}"), any explicitly empty endpoint, entity,
+// CIDR, CIDR-set or node list (even beside a filled-in L3 field), L3 fields
+// that select nothing, or toPorts entries that all lack ports with no icmps.
+// An empty toFQDNs, toGroups, fromGroups or toServices list is not an L3
+// field, because Cilium treats it as missing.
+//
+// Cilium 1.19 and 1.20 (mergeEndpointSelectors) and 1.18
+// (getAggregatedSelectors, Get*EndpointSelectorsWithRequirements) select
+// nothing as soon as one of those five lists is empty, and Sanitize does not
+// refuse it because it counts only non-empty lists. An entry with toServices
+// is kept: the watcher fills in ToEndpoints for it. Known limit: on 1.18 an
+// empty toEntities, toCIDR or toCIDRSet beside a non-empty toFQDNs still
+// selects the FQDNs (EgressRule.SetAggregatedSelectors appends them after the
+// check); Config has no Cilium minor, so this follows 1.19 and 1.20.
 func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, matchesInit bool) (*allowRule, error) {
 	prefix := "from"
 	if d == Egress {
@@ -262,12 +272,14 @@ func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, mat
 	}
 	a := &allowRule{}
 	l3 := false
+	emptyList := false // an endpoint, entity, CIDR, CIDR-set or node list is present but empty
 
 	eps, has, err := listField(m, prefix+"Endpoints")
 	if err != nil {
 		return nil, err
 	}
 	l3 = l3 || has
+	emptyList = emptyList || (has && len(eps) == 0)
 	for i, item := range eps {
 		sm, ok := item.(map[string]any)
 		if !ok {
@@ -285,6 +297,7 @@ func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, mat
 		return nil, err
 	}
 	l3 = l3 || has
+	emptyList = emptyList || (has && len(ents) == 0)
 	for _, e := range ents {
 		s, ok := e.(string)
 		if !ok {
@@ -310,6 +323,7 @@ func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, mat
 			l3 = l3 || len(list) > 0
 		} else {
 			l3 = l3 || has
+			emptyList = emptyList || (has && len(list) == 0)
 		}
 		a.peers.external = a.peers.external || len(list) > 0
 		a.fqdn = a.fqdn || (f == "toFQDNs" && len(list) > 0)
@@ -355,6 +369,11 @@ func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, mat
 	if !a.l3Only && len(a.ports) == 0 && len(icmps) == 0 {
 		// Every toPorts entry lacks ports. The entry still has L4, so it is
 		// not L3-only either: it allows nothing.
+		return nil, nil
+	}
+	if emptyList && !a.peers.all {
+		// One empty endpoint, entity, CIDR, CIDR-set or node list makes
+		// Cilium select nothing, whatever the other L3 fields hold.
 		return nil, nil
 	}
 

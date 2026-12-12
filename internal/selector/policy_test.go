@@ -138,6 +138,12 @@ func TestParseAllow(t *testing.T) {
 		{"empty services list is no L3 field", `{toServices: [], toPorts: [{ports: [{port: "443"}]}]}`, 1, true, false, false, false},
 		{"empty groups list is no L3 field", `{toGroups: [], toPorts: [{ports: [{port: "443"}]}]}`, 1, true, false, false, false},
 		{"empty FQDN list alone allows nothing", `{toFQDNs: []}`, 0, false, false, false, false},
+		// One explicitly empty endpoint, entity, CIDR, CIDR-set or node list
+		// selects nothing even beside a filled-in L3 field (Cilium 1.18 to 1.20).
+		{"empty endpoint list beside a CIDR allows nothing", `{toEndpoints: [], toCIDR: [169.254.20.10/32], toPorts: [{ports: [{port: "53", protocol: UDP}]}]}`, 0, false, false, false, false},
+		{"empty entity list beside endpoints allows nothing", `{toEntities: [], toEndpoints: [{}]}`, 0, false, false, false, false},
+		{"empty node list beside entities allows nothing", `{toNodes: [], toEntities: [world]}`, 0, false, false, false, false},
+		{"empty CIDR list beside services still counts as every peer", `{toCIDR: [], toServices: [{k8sService: {serviceName: s, namespace: shop}}]}`, 1, true, false, true, false},
 	}
 	for _, c := range cases {
 		p := mustPolicy(t, nddOn, strings.Replace(base, "RULE", c.rule, 1))
