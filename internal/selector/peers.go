@@ -20,8 +20,13 @@ func (p peers) resolve(eps []endpoint) peerSet {
 	s := peerSet{all: p.all, external: p.external, eps: make([]bool, len(eps))}
 	for _, sel := range p.selectors {
 		reqs := sel.requirements()
-		if sel.hasKeyPrefix(prefixReserved) {
-			s.external = true // reserved identities such as host or world have no CiliumEndpoint
+		// Reserved identities such as host or world have no CiliumEndpoint.
+		// A selector that matches an empty label set (only NotIn and
+		// DoesNotExist requirements after scoping, or none at all) also
+		// selects them, and CIDR and FQDN identities: Cilium's selector cache
+		// tests such a selector against every identity.
+		if sel.hasKeyPrefix(prefixReserved) || matchAll(reqs, nil) {
+			s.external = true
 		}
 		for i, e := range eps {
 			if matchAll(reqs, e.labels) {

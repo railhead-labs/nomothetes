@@ -12,6 +12,19 @@ func TestPeersResolve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A namespace key stops scoping, so this selector matches an empty label
+	// set, and with it world, CIDR, FQDN and the other reserved identities.
+	notKubeSystem, err := peerSelector(sel(nil, map[string]any{
+		"key": "io.kubernetes.pod.namespace", "operator": "NotIn", "values": []any{"kube-system"},
+	}), "shop", Config{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A CCNP whose subject selects reserved:init gets no namespace requirement.
+	initAny, err := peerSelector(sel(nil), "", Config{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cases := []struct {
 		name     string
 		p        peers
@@ -21,6 +34,8 @@ func TestPeersResolve(t *testing.T) {
 	}{
 		{"selector", peers{selectors: []endpointSelector{web}}, false, false, ".x..."},
 		{"reserved selector is external", peers{selectors: []endpointSelector{host}}, false, true, "....."},
+		{"NotIn-only selector is external", peers{selectors: []endpointSelector{notKubeSystem}}, false, true, "xxxxx"},
+		{"unscoped empty selector is external", peers{selectors: []endpointSelector{initAny}}, false, true, "xxxxx"},
 		{"entity all", peers{entities: []string{"all"}}, true, false, "....."},
 		{"entity cluster", peers{entities: []string{"cluster"}}, false, true, "xxxxx"},
 		{"entity health", peers{entities: []string{"health"}}, false, false, "....x"},
