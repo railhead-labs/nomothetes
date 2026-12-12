@@ -156,6 +156,41 @@ func TestParseAllow(t *testing.T) {
 	}
 }
 
+// A toPorts entry without ports allows nothing in Cilium 1.18 to 1.20: the
+// agent merges one filter per listed port and fills in no default.
+func TestParseAllowPortlessToPorts(t *testing.T) {
+	base := `{apiVersion: cilium.io/v2, kind: CiliumNetworkPolicy, metadata: {name: p, namespace: shop}, spec: {endpointSelector: {}, egress: [RULE]}}`
+	cases := []struct {
+		name    string
+		rule    string
+		nAllows int
+		nPorts  int
+	}{
+		{"empty toPorts entry allows nothing", `{toEndpoints: [{}], toPorts: [{}]}`, 0, 0},
+		{"empty ports list without peers allows nothing", `{toPorts: [{ports: []}]}`, 0, 0},
+		{"L7 rules without ports allow nothing", `{toEndpoints: [{}], toPorts: [{rules: {http: [{method: GET}]}}]}`, 0, 0},
+		{"portless entry is dropped beside one with ports", `{toEndpoints: [{}], toPorts: [{}, {ports: [{port: "80"}]}]}`, 1, 1},
+		{"portless entry with icmps keeps the ICMP allow", `{toEndpoints: [{}], toPorts: [{}], icmps: [{fields: [{type: 8}]}]}`, 1, 0},
+	}
+	for _, c := range cases {
+		p := mustPolicy(t, nddOn, strings.Replace(base, "RULE", c.rule, 1))
+		d := p.rules[0].dirs[1]
+		if !d.present {
+			t.Errorf("%s: egress should be present", c.name)
+		}
+		if len(d.allows) != c.nAllows {
+			t.Errorf("%s: %d allows, want %d", c.name, len(d.allows), c.nAllows)
+			continue
+		}
+		if c.nAllows == 0 {
+			continue
+		}
+		if a := d.allows[0]; len(a.ports) != c.nPorts || a.l3Only {
+			t.Errorf("%s: allow = %+v", c.name, a)
+		}
+	}
+}
+
 func TestParsePortRule(t *testing.T) {
 	base := `{apiVersion: cilium.io/v2, kind: CiliumNetworkPolicy, metadata: {name: p, namespace: shop}, spec: {endpointSelector: {}, egress: [{toPorts: [PORTS]}]}}`
 	cases := []struct {

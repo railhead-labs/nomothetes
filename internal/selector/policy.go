@@ -48,9 +48,10 @@ const (
 	l7Filter               // other L7 rules: HTTP, Kafka, DNS without "*", l7proto
 )
 
-// portRule is one toPorts entry.
+// portRule is one toPorts entry. It always lists at least one port: parseAllow
+// drops an entry without ports, because such an entry allows nothing.
 type portRule struct {
-	ports []portProto // empty means every port
+	ports []portProto
 	l7    l7Kind
 	dns   bool // has DNS rules, so the DNS proxy runs (CNP-008)
 }
@@ -67,7 +68,7 @@ type peers struct {
 type allowRule struct {
 	peers  peers
 	l3Only bool       // no toPorts and no icmps: every port
-	ports  []portRule // the toPorts entries
+	ports  []portRule // the toPorts entries that list ports
 	fqdn   bool       // toFQDNs is set
 }
 
@@ -250,9 +251,10 @@ func parseRule(m map[string]any, namespace string, cfg Config) (*rule, error) {
 }
 
 // parseAllow parses one allow entry. It returns nil when the entry allows
-// nothing: an empty entry ("- {}"), or L3 fields that are all empty. An empty
-// toFQDNs, toGroups, fromGroups or toServices list is not an L3 field, because
-// Cilium treats it as missing.
+// nothing: an empty entry ("- {}"), L3 fields that are all empty, or toPorts
+// entries that all lack ports with no icmps. An empty toFQDNs, toGroups,
+// fromGroups or toServices list is not an L3 field, because Cilium treats it
+// as missing.
 func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, matchesInit bool) (*allowRule, error) {
 	prefix := "from"
 	if d == Egress {
@@ -338,13 +340,23 @@ func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, mat
 		if err != nil {
 			return nil, fmt.Errorf("toPorts[%d]: %w", i, err)
 		}
-		a.ports = append(a.ports, pr)
+		// Cilium merges one filter per listed port and fills in no default
+		// (1.18 mergeIngress/mergeEgress, 1.20 mergeL4Filter), so a toPorts
+		// entry without ports allows nothing, L7 rules included.
+		if len(pr.ports) > 0 {
+			a.ports = append(a.ports, pr)
+		}
 	}
 	icmps, _, err := listField(m, "icmps")
 	if err != nil {
 		return nil, err
 	}
 	a.l3Only = len(toPorts) == 0 && len(icmps) == 0
+	if !a.l3Only && len(a.ports) == 0 && len(icmps) == 0 {
+		// Every toPorts entry lacks ports. The entry still has L4, so it is
+		// not L3-only either: it allows nothing.
+		return nil, nil
+	}
 
 	switch {
 	case !l3 && a.l3Only:
