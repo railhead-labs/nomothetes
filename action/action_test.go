@@ -79,17 +79,32 @@ func TestInstallChecksum(t *testing.T) {
 
 func TestInstallRejectsBadInputsBeforeDownloading(t *testing.T) {
 	dir := t.TempDir()
-	cases := map[string][]string{
-		"http url":   {"NOMO_URL=http://example.com/nomo", "NOMO_SHA256=" + strings.Repeat("a", 64)},
-		"bad sha":    {"NOMO_URL=https://example.com/nomo", "NOMO_SHA256=ABC"},
-		"no bin dir": {"NOMO_URL=https://example.com/nomo"},
+	// A stub curl first on PATH: its marker in the output means a download
+	// started, so the check under test did not fire first. os/exec keeps the
+	// last of duplicate Env entries, so this PATH replaces the helper's.
+	stubs := t.TempDir()
+	const called = "stub curl was called"
+	stub := "#!/usr/bin/env bash\necho '" + called + "'\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(stubs, "curl"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	for name, env := range cases {
+	path := "PATH=" + stubs + string(os.PathListSeparator) + os.Getenv("PATH")
+	cases := map[string]struct {
+		env  []string
+		want string
+	}{
+		"http url":   {[]string{"NOMO_URL=http://example.com/nomo", "NOMO_SHA256=" + strings.Repeat("a", 64)}, "nomo-url must start with https://"},
+		"bad sha":    {[]string{"NOMO_URL=https://example.com/nomo", "NOMO_SHA256=ABC"}, "nomo-sha256 must be 64 lowercase hex characters"},
+		"no bin dir": {[]string{"NOMO_URL=https://example.com/nomo"}, "NOMO_BIN_DIR is required"},
+	}
+	for name, c := range cases {
+		env := append([]string{path}, c.env...)
 		if name != "no bin dir" {
 			env = append(env, "NOMO_BIN_DIR="+dir)
 		}
-		if out, err := bash(t, env, "./install.sh"); err == nil {
-			t.Errorf("%s: want a failure, got success:\n%s", name, out)
+		out, err := bash(t, env, "./install.sh")
+		if err == nil || !strings.Contains(out, c.want) || strings.Contains(out, called) {
+			t.Errorf("%s: want a failure with %q and no download, got %v:\n%s", name, c.want, err, out)
 		}
 	}
 }
