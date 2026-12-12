@@ -91,6 +91,25 @@ specs:
 - {endpointSelector: {matchLabels: {app: web}}, egress: [{}]}
 `)}}
 		}, []string{"i-", "-e", "--", "ie", "--"}},
+		// Each endpoint is selected by two CNPs and a NetworkPolicy, each in
+		// one direction. api-1 sees egress then ingress, web-1 ingress then
+		// egress, and each NetworkPolicy adds nothing in the direction the
+		// last CNP leaves off, so keeping the last write instead of OR-ing
+		// fails here for either kind and either direction.
+		{"OR across policies and kinds on one endpoint", Config{NonDefaultDenyPolicies: true, K8sNetworkPolicy: true}, func(t *testing.T) Policies {
+			return Policies{
+				Cilium: []*unstructured.Unstructured{
+					cnp(t, "shop", "a", `{endpointSelector: {matchLabels: {app: api}}, egress: [{}]}`),
+					cnp(t, "shop", "b", `{endpointSelector: {matchLabels: {app: api}}, ingress: [{}]}`),
+					cnp(t, "shop", "c", `{endpointSelector: {matchLabels: {app: web}}, ingress: [{}]}`),
+					cnp(t, "shop", "d", `{endpointSelector: {matchLabels: {app: web}}, egress: [{}]}`),
+				},
+				NetworkPolicies: []*unstructured.Unstructured{
+					knp(t, "shop", "n", `{podSelector: {matchLabels: {app: api}}, policyTypes: [Ingress]}`),
+					knp(t, "shop", "m", `{podSelector: {matchLabels: {app: web}}, policyTypes: [Egress]}`),
+				},
+			}
+		}, []string{"ie", "ie", "--", "ie", "--"}},
 	}
 	for _, c := range cases {
 		states, err := Evaluate(c.p(t), c.cfg, eps)
@@ -98,8 +117,12 @@ specs:
 			t.Errorf("%s: %v", c.name, err)
 			continue
 		}
+		if len(states) != len(eps) {
+			t.Errorf("%s: got %d states, want %d", c.name, len(states), len(eps))
+			continue
+		}
 		for i, s := range states {
-			if s.Endpoint.Name != eps[i].Name || dd(s) != c.want[i] {
+			if s.Endpoint.Namespace != eps[i].Namespace || s.Endpoint.Name != eps[i].Name || dd(s) != c.want[i] {
 				t.Errorf("%s: %s/%s = %s, want %s", c.name, s.Endpoint.Namespace, s.Endpoint.Name, dd(s), c.want[i])
 			}
 		}
