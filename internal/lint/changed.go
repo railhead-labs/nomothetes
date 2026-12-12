@@ -100,7 +100,7 @@ func Changed(ctx context.Context, opts ChangedOptions) (*ChangedResult, error) {
 		}
 		inLayout := strings.HasPrefix(fc.Path, prefix)
 		if fc.Status != 'D' {
-			data, exists, err := readWorkingFile(filepath.Join(root, filepath.FromSlash(fc.Path)))
+			data, exists, err := readWorkingFile(root, fc.Path)
 			switch {
 			case err != nil && inLayout:
 				out = append(out, findings.New(findings.SPEC001, findings.Observed{File: fc.Path, Detail: err.Error()}))

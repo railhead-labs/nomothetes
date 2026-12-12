@@ -142,13 +142,18 @@ func TestRunBuildsTheCommandLine(t *testing.T) {
 		}
 	}
 	// "-x" and "--x" pass the character check; only the leading-dash rule
-	// keeps them from reaching nomo as an option.
-	for _, base := range []string{"-x", "--x"} {
+	// keeps them from reaching nomo as an option, and its message says so.
+	// A base with another character gets the character message.
+	const charMsg = "base may hold only letters, digits, '.', '_', '/' and '-'"
+	for base, want := range map[string]string{
+		"-x":            "base must not start with '-'",
+		"--x":           "base must not start with '-'",
+		"main;rm -rf /": charMsg,
+	} {
 		out, err := bash(t, []string{"NOMO_COMMAND=lint", "NOMO_BASE=" + base, "NOMO_BIN=" + fake}, "./run.sh")
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 2 || strings.Contains(out, "args=") ||
-			!strings.Contains(out, "base may hold only letters, digits, '.', '_', '/' and '-'") {
-			t.Errorf("base %q: want exit 2 from the leading-dash rule before nomo runs, got %v:\n%s", base, err, out)
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || strings.Contains(out, "args=") || strings.TrimSpace(out) != want {
+			t.Errorf("base %q: want exit 2 with %q before nomo runs, got %v:\n%s", base, want, err, out)
 		}
 	}
 }

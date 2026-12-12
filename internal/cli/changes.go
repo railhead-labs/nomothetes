@@ -17,6 +17,7 @@ import (
 	"github.com/nomothetes/nomothetes/internal/envelope"
 	"github.com/nomothetes/nomothetes/internal/exitcode"
 	"github.com/nomothetes/nomothetes/internal/findings"
+	"github.com/nomothetes/nomothetes/internal/gitenv"
 	"github.com/nomothetes/nomothetes/internal/lint"
 	"github.com/nomothetes/nomothetes/internal/manifest"
 	"github.com/nomothetes/nomothetes/internal/workspace"
@@ -116,12 +117,17 @@ func writeBypassBanner(a *App, env *envelope.Envelope) error {
 }
 
 // resolveRepoRoot returns --repo-root, else the Git top level of the working
-// directory. Without Git it returns "." unless requireGit is set.
+// directory. Without Git it returns "." unless requireGit is set. The
+// repository comes from the working directory only: gitenv.Environ removes
+// GIT_DIR (which Git exports to hooks) and the other variables that would
+// point git at another repository, as for every git command lint runs.
 func resolveRepoRoot(ctx context.Context, flag string, requireGit bool) (string, error) {
 	if flag != "" {
 		return flag, nil
 	}
-	out, err := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel").Output()
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel")
+	cmd.Env = gitenv.Environ(os.Environ())
+	out, err := cmd.Output()
 	if err == nil {
 		return strings.TrimSpace(string(out)), nil
 	}

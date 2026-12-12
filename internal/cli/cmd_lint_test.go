@@ -5,10 +5,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/nomothetes/nomothetes/internal/exitcode"
+	"github.com/nomothetes/nomothetes/internal/gitenv"
 )
 
 const cliWS = `clusters:
@@ -64,14 +66,15 @@ func cliRepo(t *testing.T, annotations string) string {
 
 // gitEnv is the environment for a test's own git commands: no global or
 // system configuration, and none of the variables that point git at another
-// repository, work tree, index or object store. Those override -C, so a test
-// run from a Git hook, which exports GIT_DIR and GIT_INDEX_FILE, would
-// otherwise write to the outer repository.
+// repository, work tree, index or object store (gitenv.RepositoryVars, the
+// list nomo's own git commands drop). Those override -C, so a test run from a
+// Git hook, which exports GIT_DIR and GIT_INDEX_FILE, would otherwise write to
+// the outer repository. Unlike gitenv.Environ it leaves refs/replace on, so a
+// test can check that a replace ref works for plain git.
 func gitEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		switch name, _, _ := strings.Cut(kv, "="); name {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES":
+		if name, _, _ := strings.Cut(kv, "="); slices.Contains(gitenv.RepositoryVars, name) {
 			continue
 		}
 		env = append(env, kv)

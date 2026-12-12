@@ -19,8 +19,12 @@ if [[ -z "$base" ]]; then
   fi
   base="origin/${NOMO_DEFAULT_BASE_REF}"
 fi
-if [[ ! "$base" =~ ^[A-Za-z0-9._/-]+$ || "$base" == -* ]]; then
+if [[ ! "$base" =~ ^[A-Za-z0-9._/-]+$ ]]; then
   echo "base may hold only letters, digits, '.', '_', '/' and '-'" >&2
+  exit 2
+fi
+if [[ "$base" == -* ]]; then
+  echo "base must not start with '-'" >&2
   exit 2
 fi
 

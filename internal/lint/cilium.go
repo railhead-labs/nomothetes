@@ -83,6 +83,9 @@ func ciliumFindings(obj map[string]any, prefix string, minor int, f emit) []find
 				}
 				if p := worldPeer(item); p != "" {
 					out = append(out, f(findings.CNP005, here+"."+p))
+				} else if peerlessNamesNothing(item) {
+					// Not `continue`: the rule's L7 checks below still apply.
+					out = append(out, f(findings.CNP004, here))
 				}
 				if fqdnRule(item["toFQDNs"]) && fqdnAt == "" {
 					fqdnAt = here + ".toFQDNs"
@@ -177,8 +180,8 @@ func ruleSets(obj map[string]any) []ruleSet {
 }
 
 // worldPeer returns the first peer field of an allow rule that reaches world,
-// a CIDR or a wildcard FQDN; "toPorts" or "icmps" for a rule with ports or
-// ICMP types and no L3 peer; or "".
+// a CIDR or a wildcard FQDN; "toPorts" or "icmps" for a rule with no L3 peer
+// that names a port or an ICMP field (namedL4); or "".
 func worldPeer(item map[string]any) string {
 	for _, k := range []string{"fromEntities", "toEntities"} {
 		list, _ := item[k].([]any)
@@ -208,15 +211,66 @@ func worldPeer(item map[string]any) string {
 	// ports or ICMP types from or to every identity, world included. A rule
 	// with no field at all has nothing to iterate, and the L3-only branch
 	// needs a non-empty peer list, so it merges nothing: it turns its
-	// direction on and allows nothing (CNP-004, emptyRule).
+	// direction on and allows nothing (CNP-004, emptyRule). Only the ports and
+	// ICMP fields an entry names are merged (namedL4), so a peerless rule whose
+	// entries name none merges nothing too (CNP-004, peerlessNamesNothing).
 	if !hasL3Peer(item) {
-		for _, k := range []string{"toPorts", "icmps"} {
-			if nonEmpty(item[k]) {
-				return k
+		return namedL4(item)
+	}
+	return ""
+}
+
+// l4Lists pairs each L4 list of an allow rule with the field of its entries
+// that Cilium merges.
+var l4Lists = [][2]string{{"toPorts", "ports"}, {"icmps", "fields"}}
+
+// namedL4 returns "toPorts" when an entry of the rule's toPorts list names a
+// port, "icmps" when an entry of its icmps list names an ICMP field, or "".
+// An entry names one only through a non-empty ports or fields list; a null is
+// absent, as the API server prunes it.
+//
+// Cilium 1.18.17 merges a rule's L4 entries one port at a time:
+// pkg/policy/rule.go mergeIngress and mergeEgress loop over each toPorts
+// entry's GetPortProtocols (around lines 420 and 612), which is the entry's
+// ports list (PortRule.GetPortProtocols, pkg/policy/api/l4.go around line
+// 240), and over each icmps entry's fields (ICMPRule.GetPortProtocols,
+// pkg/policy/api/icmp.go around line 172; loops around lines 464 and 656). An
+// entry without ports or fields merges nothing. Both shapes are valid: the CRD
+// schema requires neither list and sets no minItems, and PortRule.sanitize
+// and ICMPRule.verify (pkg/policy/api/rule_validation.go around lines 564 and
+// 667) check only the ports and fields an entry has. An entry with L7 rules
+// (http, kafka, l7proto), serverNames, a listener or TLS contexts and no
+// ports is valid too, and Cilium allows nothing for it: with no port, its L7
+// rules attach to no L4 filter. (DNS rules without ports are the exception:
+// L7Rules.sanitize, around line 529, rejects them, "port 53 must be specified
+// for DNS rules".)
+func namedL4(item map[string]any) string {
+	for _, l := range l4Lists {
+		list, _ := item[l[0]].([]any)
+		for _, e := range list {
+			entry, _ := e.(map[string]any)
+			if inner, ok := entry[l[1]].([]any); ok && len(inner) > 0 {
+				return l[0]
 			}
 		}
 	}
 	return ""
+}
+
+// peerlessNamesNothing reports whether an allow rule has no L3 peer and a
+// non-empty toPorts or icmps list whose entries name no port and no ICMP field,
+// such as `toPorts: [{}]`, `toPorts: [{ports: null}]` or `icmps: [{fields: []}]`.
+// Like `- {}`, such a rule turns its direction on and allows nothing (namedL4).
+func peerlessNamesNothing(item map[string]any) bool {
+	if hasL3Peer(item) || namedL4(item) != "" {
+		return false
+	}
+	for _, l := range l4Lists {
+		if list, ok := item[l[0]].([]any); ok && len(list) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // l3PeerFields are the L3 peer fields of an allow rule, as Cilium 1.18.17

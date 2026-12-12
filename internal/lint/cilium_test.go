@@ -162,3 +162,53 @@ func TestAllowRuleWithoutL3Peer(t *testing.T) {
 		}
 	}
 }
+
+// TestPeerlessRuleNamingNoPort: Cilium 1.18.17 merges a rule's L4 entries
+// from each toPorts entry's ports (PortRule.GetPortProtocols) and each icmps
+// entry's fields (ICMPRule.GetPortProtocols). A peerless rule whose entries
+// name no port and no ICMP field merges nothing: it turns its direction on
+// and allows nothing, as `- {}` does (CNP-004 at the rule). The CRD schema
+// accepts every shape here on 1.18, 1.19 and 1.20, an entry with L7 rules or
+// serverNames and no ports included. A rule with at least one named port or
+// ICMP field keeps CNP-005.
+func TestPeerlessRuleNamingNoPort(t *testing.T) {
+	port := "{ports: [{port: '80', protocol: TCP}]}"
+	cases := []struct {
+		name, spec, want string
+	}{
+		{"empty toPorts entry", "endpointSelector: {}\ningress: [{toPorts: [{}]}]\n", "CNP-004 p.spec.ingress[0]"},
+		{"null ports", "endpointSelector: {}\ningress: [{toPorts: [{ports: null}]}]\n", "CNP-004 p.spec.ingress[0]"},
+		{"empty ports", "endpointSelector: {}\negress: [{toPorts: [{ports: []}]}]\n", "CNP-004 p.spec.egress[0]"},
+		{"empty fields", "endpointSelector: {}\negress: [{icmps: [{fields: []}]}]\n", "CNP-004 p.spec.egress[0]"},
+		{"null fields", "endpointSelector: {}\ningress: [{icmps: [{fields: null}]}]\n", "CNP-004 p.spec.ingress[0]"},
+		{"empty icmps entry", "endpointSelector: {}\negress: [{icmps: [{}]}]\n", "CNP-004 p.spec.egress[0]"},
+		{"L7 rules without ports", "endpointSelector: {}\ningress: [{toPorts: [{rules: {http: [{method: GET}]}}]}]\n", "CNP-004 p.spec.ingress[0]"},
+		{"serverNames without ports", "endpointSelector: {}\negress: [{toPorts: [{serverNames: [a.example]}]}]\n", "CNP-004 p.spec.egress[0]"},
+		{"two entries without ports", "endpointSelector: {}\ningress: [{toPorts: [{}, {ports: null}]}]\n", "CNP-004 p.spec.ingress[0]"},
+		{"mixed toPorts entries", "endpointSelector: {}\ningress: [{toPorts: [{}, " + port + "]}]\n", "CNP-005 p.spec.ingress[0].toPorts"},
+		{"mixed icmps entries", "endpointSelector: {}\negress: [{icmps: [{fields: []}, {fields: [{type: 8}]}]}]\n", "CNP-005 p.spec.egress[0].icmps"},
+		{"named port", "endpointSelector: {}\ningress: [{toPorts: [" + port + "]}]\n", "CNP-005 p.spec.ingress[0].toPorts"},
+		{"named ICMP field", "endpointSelector: {}\negress: [{icmps: [{fields: [{type: 8}]}]}]\n", "CNP-005 p.spec.egress[0].icmps"},
+	}
+	for _, minor := range []int{18, 19, 20} {
+		s, err := bundles.For("cilium.io/v2", "CiliumNetworkPolicy", minor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range cases {
+			obj := cnpObject(t, c.spec)
+			if v := s.Validate(obj); len(v) != 0 {
+				t.Errorf("1.%d %s: the schema must accept it: %v", minor, c.name, v)
+			}
+			if got := summary(ciliumFindings(obj, "p", minor, record())); got != c.want {
+				t.Errorf("1.%d %s: got %q, want %q", minor, c.name, got, c.want)
+			}
+		}
+	}
+	// The rule's other checks still run: CNP-013 reports a removed L7 type in
+	// an entry without ports.
+	kafka := cnpObject(t, "endpointSelector: {}\ningress: [{toPorts: [{rules: {kafka: [{topic: a}]}}]}]\n")
+	if got, want := summary(ciliumFindings(kafka, "p", 20, record())), "CNP-004 p.spec.ingress[0]|CNP-013 p.spec.ingress[0].toPorts[0].rules.kafka"; got != want {
+		t.Errorf("kafka without ports on 1.20: got %q, want %q", got, want)
+	}
+}

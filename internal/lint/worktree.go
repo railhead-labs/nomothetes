@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -44,19 +45,34 @@ func changedFiles(ctx context.Context, root, rev string) ([]fileChange, error) {
 	return files, nil
 }
 
-// errSymlink is returned for a working-tree path that is not a regular file.
+// errSymlink is returned for a working-tree path that is not a regular file,
+// or that has a component between the repository root and the file that is
+// not a directory.
 var errSymlink = errors.New("not a regular file (symlinks are never followed)")
 
-// readWorkingFile reads a regular file of at most manifest.MaxFileBytes. It
-// never follows a symlink: in CI the pull request controls the tree, and a
-// link could point at the runner's kubeconfig.
-func readWorkingFile(path string) ([]byte, bool, error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, err
+// readWorkingFile reads the regular file at rel, a repository-relative path
+// with forward slashes, below root. The file is at most manifest.MaxFileBytes.
+// It never follows a symlink, in any component between root and the file
+// (os.Lstat follows the directories above the last component): in CI the pull
+// request controls the tree, and a link could point at the runner's
+// kubeconfig. root itself may be a symlink (macOS /var is one).
+func readWorkingFile(root, rel string) ([]byte, bool, error) {
+	parts := strings.Split(rel, "/")
+	path := root
+	var info os.FileInfo
+	for i, part := range parts {
+		path = filepath.Join(path, part)
+		var err error
+		info, err = os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if i < len(parts)-1 && !info.IsDir() {
+			return nil, true, errSymlink
+		}
 	}
 	if !info.Mode().IsRegular() {
 		return nil, true, errSymlink

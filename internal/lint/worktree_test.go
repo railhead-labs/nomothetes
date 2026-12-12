@@ -2,6 +2,7 @@ package lint
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,18 +40,58 @@ func TestReadWorkingFile(t *testing.T) {
 	if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if data, ok, err := readWorkingFile(p); err != nil || !ok || string(data) != "x" {
+	if data, ok, err := readWorkingFile(dir, "a.yaml"); err != nil || !ok || string(data) != "x" {
 		t.Fatalf("regular file = %q, %v, %v", data, ok, err)
 	}
-	if _, ok, err := readWorkingFile(filepath.Join(dir, "none.yaml")); err != nil || ok {
+	if _, ok, err := readWorkingFile(dir, "none.yaml"); err != nil || ok {
 		t.Fatalf("missing file = %v, %v", ok, err)
+	}
+	if _, ok, err := readWorkingFile(dir, "no/such/dir.yaml"); err != nil || ok {
+		t.Fatalf("missing directory = %v, %v", ok, err)
 	}
 	link := filepath.Join(dir, "link.yaml")
 	if err := os.Symlink(p, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := readWorkingFile(link); !ok || err == nil || !strings.Contains(err.Error(), "symlinks are never followed") {
+	if _, ok, err := readWorkingFile(dir, "link.yaml"); !ok || err == nil || !strings.Contains(err.Error(), "symlinks are never followed") {
 		t.Fatalf("symlink = %v, %v", ok, err)
+	}
+}
+
+// TestReadWorkingFileRefusesSymlinkedDirectories: a symlink anywhere between
+// the repository root and the file is refused, not only in the last
+// component, because os.Lstat follows the directories above it. The root
+// itself may be a symlink (macOS /var is one).
+func TestReadWorkingFileRefusesSymlinkedDirectories(t *testing.T) {
+	root, elsewhere := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(elsewhere, "a.yaml"), []byte("token: secret-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "nomothetes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(root, "nomothetes", "dev-us")); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"nomothetes/dev-us/a.yaml", "nomothetes/dev-us/none.yaml"} {
+		data, ok, err := readWorkingFile(root, rel)
+		if !ok || !errors.Is(err, errSymlink) || data != nil {
+			t.Errorf("%s under a symlinked directory = %q, %v, %v; want errSymlink", rel, data, ok, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "nomothetes", "file"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := readWorkingFile(root, "nomothetes/file/a.yaml"); !ok || !errors.Is(err, errSymlink) {
+		t.Errorf("a file used as a directory = %v, %v; want errSymlink", ok, err)
+	}
+
+	link := filepath.Join(t.TempDir(), "repo")
+	if err := os.Symlink(elsewhere, link); err != nil {
+		t.Fatal(err)
+	}
+	if data, ok, err := readWorkingFile(link, "a.yaml"); err != nil || !ok || string(data) != "token: secret-value\n" {
+		t.Fatalf("a symlinked repository root must still be read: %q, %v, %v", data, ok, err)
 	}
 }
 

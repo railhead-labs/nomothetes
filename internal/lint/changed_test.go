@@ -3,6 +3,7 @@ package lint
 import (
 	"context"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -301,6 +302,38 @@ func TestChangedRefusesSymlinks(t *testing.T) {
 		if strings.Contains(f.Observed.Detail, "secret-value") {
 			t.Fatal("the link target must never be read")
 		}
+	}
+}
+
+// TestChangedRefusesSymlinkedDirectories: a changed file under a directory
+// that is a symlink is SPEC-001, never read through the link. Here git lists
+// the narrowed file from the index (a skip-worktree entry), and the link
+// leads to a copy of the base version, which would hide the narrowing.
+func TestChangedRefusesSymlinkedDirectories(t *testing.T) {
+	r := newRepo(t)
+	r.write("nomothetes.yaml", repoWS)
+	r.write(mpPath, resourceMP(widerSpec, "", ""))
+	r.commit("enforce")
+	r.write(mpPath, resourceMP(denySpec, "", ""))
+	r.git("add", mpPath)
+	r.git("update-index", "--skip-worktree", mpPath)
+	elsewhere := t.TempDir()
+	if err := os.WriteFile(filepath.Join(elsewhere, path.Base(mpPath)), []byte(resourceMP(widerSpec, "", "")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(r.dir, filepath.FromSlash(path.Dir(mpPath)))
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, dir); err != nil {
+		t.Fatal(err)
+	}
+	res := r.changed("main")
+	if f := find(res.Findings, findings.SPEC001); f.Observed.File != mpPath || !strings.Contains(f.Observed.Detail, "symlinks are never followed") {
+		t.Fatalf("findings = %+v", res.Findings)
+	}
+	if findings.ExitCode(res.Findings, findings.FailOnBlocking) != 1 {
+		t.Fatalf("a file under a symlinked directory must fail lint: %+v", res.Findings)
 	}
 }
 

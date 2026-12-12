@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/nomothetes/nomothetes/internal/findings"
+	"github.com/nomothetes/nomothetes/internal/gitenv"
 	"github.com/nomothetes/nomothetes/internal/manifest"
 	"github.com/nomothetes/nomothetes/internal/workspace"
 )
@@ -61,9 +62,11 @@ func ReadBase(ctx context.Context, repoRoot, base string) (*Base, error) {
 // resourceHistory passes to git log, matches only that file even when its
 // name holds *, ? or [. git refuses --literal-pathspecs together with any
 // other global pathspec setting, so those environment variables are cleared.
+// gitenv.Environ removes GIT_DIR and the other variables that would point git
+// at another repository than root, and turns off refs/replace.
 func git(ctx context.Context, root string, stdin io.Reader, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--literal-pathspecs", "-C", root}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C",
+	cmd.Env = append(gitenv.Environ(os.Environ()), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C",
 		"GIT_GLOB_PATHSPECS=0", "GIT_NOGLOB_PATHSPECS=0", "GIT_ICASE_PATHSPECS=0")
 	cmd.Stdin = stdin
 	var stderr bytes.Buffer
