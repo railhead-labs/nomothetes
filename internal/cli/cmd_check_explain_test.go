@@ -69,3 +69,45 @@ func boolWord(b bool) string {
 	}
 	return "missed"
 }
+
+// Analyze skips a child that parsePolicy refuses (SPEC-002) for any reason,
+// here an egress entry that combines toEndpoints and toCIDR, which the
+// cilium-agent refuses although the subject selector is valid. Such a child
+// gets no selector items.
+func TestCheckCommandExplainSelectorSkipsRefusedChild(t *testing.T) {
+	const refused = `apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: api-mixed, namespace: shop}
+spec:
+  endpointSelector: {matchLabels: {app: api}}
+  egress:
+  - toEndpoints: [{matchLabels: {app: web}}]
+    toCIDR: [10.0.0.0/8]
+`
+	_, path := checkDocs(t, refused)
+	k := standardFixture(t).kube(t)
+	_, out, _ := runCheckCommand(t, k, path, "--context", "c", "--explain-selector", "-o", "json")
+	var env struct {
+		Items []struct {
+			Type string `json:"type"`
+		} `json:"items"`
+		Findings []struct {
+			Code string `json:"code"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	codes := []string{}
+	for _, f := range env.Findings {
+		codes = append(codes, f.Code)
+	}
+	if len(codes) != 1 || codes[0] != "SPEC-002" {
+		t.Fatalf("findings = %v, want only SPEC-002\n%s", codes, out)
+	}
+	for _, it := range env.Items {
+		if it.Type == "selector" {
+			t.Fatalf("a child Analyze skipped must get no selector items:\n%s", out)
+		}
+	}
+}

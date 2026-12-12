@@ -57,6 +57,9 @@ type checkDoc struct {
 type checkChild struct {
 	Child *render.Child
 	Doc   checkDoc
+	// refused is true when selector.Analyze reported SPEC-002 for the child:
+	// the cilium-agent would refuse it, so Analyze skipped it.
+	refused bool
 }
 
 // checkResult is everything one check run gathered and computed.
@@ -157,7 +160,11 @@ func gatherCheck(ctx context.Context, a *App, k *Kube, docs []manifest.Document)
 	if err != nil {
 		return nil, err
 	}
-	for _, c := range children {
+	for i, c := range children {
+		o := c.Child.Object
+		children[i].refused = slices.ContainsFunc(an.Findings, func(f findings.Finding) bool {
+			return f.Code == findings.SPEC002 && f.Observed.Kind == o.GetKind() && f.Observed.Namespace == o.GetNamespace() && f.Observed.Name == o.GetName()
+		})
 		fs = append(fs, checkL7TypeFindings(c, minor)...)
 	}
 	fs = append(fs, checkRelabel(an.Findings, children)...)
@@ -646,15 +653,23 @@ func checkEnvelope(res *checkResult, contextName string, explain bool) *envelope
 
 // checkExplainItems returns one "selector" item per rendered rule and
 // endpoint that the selector matched or missed by exactly one requirement.
+// A child that Analyze skipped gets no items: Analyze reports SPEC-002 and
+// skips a child for any reason the cilium-agent would refuse it (an invalid
+// selector in any rule, an entry that combines two peer kinds or toPorts with
+// icmps, and the other parsePolicy checks), not only for an invalid subject
+// selector.
 func checkExplainItems(res *checkResult) []any {
 	var out []any
 	for _, c := range res.Children {
+		if c.refused {
+			continue
+		}
 		o := c.Child.Object
 		for _, rs := range checkSelectors(o) {
 			for _, e := range res.Endpoints {
 				ex, err := selector.Explain(rs.selector, o.GetNamespace(), res.Config, e)
 				if err != nil {
-					break // Analyze already reported SPEC-002 for this child
+					break // parsePolicy refuses this selector too, so the child was skipped above
 				}
 				unmet := 0
 				reqs := make([]checkRequirement, len(ex.Requirements))

@@ -260,3 +260,109 @@ func TestCoversDNS(t *testing.T) {
 		}
 	}
 }
+
+// kubeDNSUDP53 is an egress allow to the kube-dns endpoint on UDP 53.
+const kubeDNSUDP53 = `{toEndpoints: [{matchLabels: {k8s-app: kube-dns, io.kubernetes.pod.namespace: kube-system}}], toPorts: [{ports: [{port: "53", protocol: UDP}]}]}`
+
+// An endpoint selector reaches DNS only through a kube-dns endpoint it
+// selects. A namespace key stops scoping, so the NotIn-only selectors here
+// also match identities without a CiliumEndpoint (external in peers.go).
+func TestAnalyzeDNSSelectorReachesOnlyKubeDNSEndpoints(t *testing.T) {
+	cases := []struct {
+		name   string
+		egress string
+		cnp002 bool
+	}{
+		{"NotIn-only selector that excludes kube-dns", `[{toEndpoints: [{matchExpressions: [{key: k8s-app, operator: NotIn, values: [kube-dns]}, {key: io.kubernetes.pod.namespace, operator: NotIn, values: [blog]}]}], toPorts: [{ports: [{port: "53", protocol: UDP}]}]}]`, true},
+		{"NotIn-only selector that selects kube-dns", `[{toEndpoints: [{matchExpressions: [{key: io.kubernetes.pod.namespace, operator: NotIn, values: [blog]}]}], toPorts: [{ports: [{port: "53", protocol: UDP}]}]}]`, false},
+		{"entity world", `[{toEntities: [world], toPorts: [{ports: [{port: "53", protocol: UDP}]}]}]`, false},
+	}
+	for _, c := range cases {
+		a := mustAnalyze(t, AnalyzeInput{Add: []*render.Child{primary(t, "shop", "api", `{endpointSelector: {matchLabels: {app: api}}, egress: `+c.egress+`}`)}})
+		if got := slices.Contains(findingCodes(a), findings.CNP002); got != c.cnp002 {
+			t.Errorf("%s: CNP-002 = %v, want %v (findings %v)", c.name, got, c.cnp002, findingCodes(a))
+		}
+	}
+}
+
+// Deny rules take precedence over allow rules (Cilium 1.18.17
+// pkg/policy/mapstate.go insertWithChanges), so a deny that covers UDP 53
+// removes the DNS targets it reaches.
+func TestAnalyzeDNSDeny(t *testing.T) {
+	cases := []struct {
+		name   string
+		live   string // spec of a live CNP in shop, or ""
+		spec   string
+		cnp002 bool
+	}{
+		{"deny to cluster", "", `{endpointSelector: {matchLabels: {app: api}}, egress: [` + kubeDNSUDP53 + `], egressDeny: [{toEntities: [cluster]}]}`, true},
+		{"deny to the kube-dns selector", "", `{endpointSelector: {matchLabels: {app: api}}, egress: [` + kubeDNSUDP53 + `], egressDeny: [{toEndpoints: [{matchLabels: {k8s-app: kube-dns, io.kubernetes.pod.namespace: kube-system}}]}]}`, true},
+		{"deny to kube-dns on UDP 53", "", `{endpointSelector: {matchLabels: {app: api}}, egress: [` + kubeDNSUDP53 + `], egressDeny: [{toEndpoints: [{matchLabels: {k8s-app: kube-dns, io.kubernetes.pod.namespace: kube-system}}], toPorts: [{ports: [{port: "53", protocol: UDP}]}]}]}`, true},
+		{"deny on UDP 53 to every peer", "", `{endpointSelector: {matchLabels: {app: api}}, egress: [` + kubeDNSUDP53 + `], egressDeny: [{toPorts: [{ports: [{port: "53", protocol: ANY}]}]}]}`, true},
+		{"deny in another policy that does not turn egress default-deny", `{endpointSelector: {}, egressDeny: [{toEntities: [cluster]}], enableDefaultDeny: {egress: false}}`,
+			`{endpointSelector: {matchLabels: {app: api}}, egress: [` + kubeDNSUDP53 + `]}`, true},
+		{"allow and deny to world", "", `{endpointSelector: {matchLabels: {app: api}}, egress: [{toEntities: [world], toPorts: [{ports: [{port: "53", protocol: UDP}]}]}], egressDeny: [{toEntities: [world]}]}`, true},
+		{"deny to world only", "", `{endpointSelector: {matchLabels: {app: api}}, egress: [` + kubeDNSUDP53 + `], egressDeny: [{toEntities: [world]}]}`, false},
+		{"deny on TCP 443 only", "", `{endpointSelector: {matchLabels: {app: api}}, egress: [` + kubeDNSUDP53 + `], egressDeny: [{toEntities: [cluster], toPorts: [{ports: [{port: "443", protocol: TCP}]}]}]}`, false},
+		{"deny to the kube-dns selector leaves an allow to world", "", `{endpointSelector: {matchLabels: {app: api}}, egress: [` + kubeDNSUDP53 + `, {toEntities: [world], toPorts: [{ports: [{port: "53", protocol: UDP}]}]}], egressDeny: [{toEndpoints: [{matchLabels: {k8s-app: kube-dns, io.kubernetes.pod.namespace: kube-system}}]}]}`, false},
+		{"deny with only fieldless icmps denies nothing", "", `{endpointSelector: {matchLabels: {app: api}}, egress: [` + kubeDNSUDP53 + `], egressDeny: [{toEntities: [cluster], icmps: [{}]}]}`, false},
+	}
+	for _, c := range cases {
+		in := AnalyzeInput{Add: []*render.Child{primary(t, "shop", "api", c.spec)}}
+		if c.live != "" {
+			in.Live = liveOf(cnp(t, "shop", "deny-dns", c.live))
+		}
+		a := mustAnalyze(t, in)
+		if !slices.Contains(findingCodes(a), findings.CNP001) {
+			t.Errorf("%s: findings = %v, want an egress flip (CNP-001)", c.name, findingCodes(a))
+		}
+		if got := slices.Contains(findingCodes(a), findings.CNP002); got != c.cnp002 {
+			t.Errorf("%s: CNP-002 = %v, want %v (findings %v)", c.name, got, c.cnp002, findingCodes(a))
+		}
+	}
+}
+
+// The DNS check counts the same policies as the toFQDNs check: candidates
+// apply only while enable-non-default-deny-policies is true.
+func TestAnalyzeDNSCandidatesFollowNonDefaultDeny(t *testing.T) {
+	prim := `{endpointSelector: {matchLabels: {app: api}}, egress: [{toEndpoints: [{matchLabels: {app: db}}], toPorts: [{ports: [{port: "5432", protocol: TCP}]}]}]}`
+	cand := `{endpointSelector: {matchLabels: {app: api}}, egress: [` + kubeDNSUDP53 + `]}`
+	for _, ndd := range []bool{true, false} {
+		cfg := analyzeCfg
+		cfg.NonDefaultDenyPolicies = ndd
+		a := mustAnalyze(t, AnalyzeInput{Config: cfg, Add: []*render.Child{primary(t, "shop", "api", prim), candidate(t, "shop", "api-nmt-c0a1b2c", cand)}})
+		if got := slices.Contains(findingCodes(a), findings.CNP002); got == ndd {
+			t.Errorf("enable-non-default-deny-policies %v: CNP-002 = %v (findings %v)", ndd, got, findingCodes(a))
+		}
+		live := candidate(t, "shop", "other-nmt-c0a1b2c", cand).Object
+		a = mustAnalyze(t, AnalyzeInput{Config: cfg, Live: liveOf(live), Add: []*render.Child{primary(t, "shop", "api", prim)}})
+		if got := slices.Contains(findingCodes(a), findings.CNP002); ndd && got {
+			t.Errorf("enable-non-default-deny-policies true: a live candidate's DNS allow must count (findings %v)", findingCodes(a))
+		}
+	}
+}
+
+func TestAnalyzeChildCombiningPeerKindsGetsSPEC002(t *testing.T) {
+	for name, spec := range map[string]string{
+		"toEndpoints with toCIDR": `{endpointSelector: {matchLabels: {app: api}}, egress: [{toEndpoints: [{matchLabels: {app: db}}], toCIDR: [10.0.0.0/8]}]}`,
+		"toPorts with icmps":      `{endpointSelector: {matchLabels: {app: api}}, egress: [{toEndpoints: [{}], toPorts: [{ports: [{port: "80"}]}], icmps: [{fields: [{type: 8}]}]}]}`,
+	} {
+		a := mustAnalyze(t, AnalyzeInput{Add: []*render.Child{primary(t, "shop", "api", spec)}})
+		if got := findingCodes(a); !slices.Equal(got, []findings.Code{findings.SPEC002}) {
+			t.Errorf("%s: findings = %v, want only SPEC-002", name, got)
+		}
+	}
+}
+
+func TestAnalyzeRejectsNilObjects(t *testing.T) {
+	live := cnp(t, "shop", "api", apiIngressFromWeb)
+	if _, err := Analyze(AnalyzeInput{Live: liveOf(live), Replace: []*unstructured.Unstructured{nil}}); err == nil {
+		t.Fatal("a nil object in Replace must be an error")
+	}
+	if _, err := Analyze(AnalyzeInput{Live: Policies{Cilium: []*unstructured.Unstructured{nil}}}); err == nil {
+		t.Fatal("a nil object in Live.Cilium must be an error")
+	}
+	if _, err := Analyze(AnalyzeInput{Live: Policies{NetworkPolicies: []*unstructured.Unstructured{nil}}}); err == nil {
+		t.Fatal("a nil object in Live.NetworkPolicies must be an error")
+	}
+}

@@ -2,6 +2,7 @@ package selector
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/nomothetes/nomothetes/internal/findings"
 	"github.com/nomothetes/nomothetes/internal/nomoinfo"
@@ -22,24 +23,37 @@ const defaultClusterName = "default"
 // absent or unparseable value means the configuration is unknown: EVAL-004.
 // enable-policy "always" or "never" gives EVAL-003, because default-deny then
 // does not follow the policies.
+//
+// Values are read as the agent reads them, at Cilium 1.18.17, 1.19.11 and
+// 1.20.5. It trims every cilium-config value (pkg/option/config.go
+// ReadDirConfig, bytes.TrimSpace) and lowercases enable-policy
+// (DaemonConfig.Populate, strings.ToLower). It reads
+// enable-non-default-deny-policies, enable-k8s-networkpolicy and
+// enable-k8s-cluster-network-policy with viper's GetBool (spf13/cast ToBoolE:
+// strconv.ParseBool) and policy-default-local-cluster through the hive config
+// decoder (weakly typed, strconv.ParseBool), so "True", "1" and "F" count;
+// nomoinfo.ParseBool trims and parses them the same way. cluster-name is not
+// lowercased: the agent refuses a name that is not lowercase at startup
+// (pkg/clustermesh/types ValidateClusterName).
 func ConfigFromInfo(c nomoinfo.CiliumConfig, ciliumMinor int) (Config, []findings.Finding) {
 	var fs []findings.Finding
 	unknown := func(key, raw string) {
 		fs = append(fs, findings.New(findings.EVAL004, findings.Observed{Detail: fmt.Sprintf("cilium-config %s is %q", key, raw)}))
 	}
+	enablePolicy := strings.ToLower(strings.TrimSpace(c.EnablePolicy))
 	cfg := Config{
-		ClusterName:               c.ClusterName,
+		ClusterName:               strings.TrimSpace(c.ClusterName),
 		PolicyDefaultLocalCluster: ciliumMinor == 0 || ciliumMinor >= 19,
-		EnablePolicy:              c.EnablePolicy,
+		EnablePolicy:              enablePolicy,
 		K8sNetworkPolicy:          true,
 	}
 	if cfg.ClusterName == "" {
 		cfg.ClusterName = defaultClusterName
 	}
-	switch c.EnablePolicy {
+	switch enablePolicy {
 	case "default":
 	case "always", "never":
-		fs = append(fs, findings.New(findings.EVAL003, findings.Observed{Detail: "cilium-config enable-policy is " + c.EnablePolicy}))
+		fs = append(fs, findings.New(findings.EVAL003, findings.Observed{Detail: "cilium-config enable-policy is " + enablePolicy}))
 	default:
 		unknown("enable-policy", c.EnablePolicy)
 	}

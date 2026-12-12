@@ -7,9 +7,18 @@ import "strconv"
 // reserved identities) cannot be told apart, so they share one flag and
 // always overlap each other. That keeps l7-bypass conservative.
 type peerSet struct {
-	all      bool   // every peer
-	external bool   // some peers outside the CiliumEndpoint set
-	eps      []bool // eps[i]: endpoint i is a peer
+	all      bool // every peer
+	external bool // some peers outside the CiliumEndpoint set
+	// explicitExternal is true when a non-endpoint peer field sets external:
+	// an entity other than all, health, init and none, or CIDR, CIDR-set,
+	// FQDN, node or group peers. It stays false when external comes only
+	// from an endpoint selector that may also match identities without a
+	// CiliumEndpoint (a reserved: key, or a selector that matches an empty
+	// label set). The DNS check counts only these peers as reaching a
+	// resolver outside the CiliumEndpoint set (dnsAllowed); l7-bypass uses
+	// external.
+	explicitExternal bool
+	eps              []bool // eps[i]: endpoint i is a peer
 }
 
 // resolve resolves p against eps. Entity semantics follow Cilium's
@@ -17,7 +26,7 @@ type peerSet struct {
 // remote nodes and the API server; health and init are reserved identities
 // that have CiliumEndpoints.
 func (p peers) resolve(eps []endpoint) peerSet {
-	s := peerSet{all: p.all, external: p.external, eps: make([]bool, len(eps))}
+	s := peerSet{all: p.all, external: p.external, explicitExternal: p.external, eps: make([]bool, len(eps))}
 	for _, sel := range p.selectors {
 		reqs := sel.requirements()
 		// Reserved identities such as host or world have no CiliumEndpoint.
@@ -39,7 +48,7 @@ func (p peers) resolve(eps []endpoint) peerSet {
 		case "all":
 			s.all = true
 		case "cluster", "cluster-mesh":
-			s.external = true
+			s.external, s.explicitExternal = true, true
 			for i := range s.eps {
 				s.eps[i] = true
 			}
@@ -52,7 +61,7 @@ func (p peers) resolve(eps []endpoint) peerSet {
 			}
 		case "none":
 		default: // world, world-ipv4, world-ipv6, host, remote-node, kube-apiserver, ingress, unmanaged
-			s.external = true
+			s.external, s.explicitExternal = true, true
 		}
 	}
 	return s

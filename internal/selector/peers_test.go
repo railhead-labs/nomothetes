@@ -104,3 +104,40 @@ func TestPortOverlaps(t *testing.T) {
 		}
 	}
 }
+
+// explicitExternal records external peers named by a non-endpoint field. A
+// selector that may also match identities without a CiliumEndpoint sets
+// external only; the DNS check does not count it (dnsAllowed).
+func TestPeersResolveExplicitExternal(t *testing.T) {
+	eps := parseEndpoints([]Endpoint{epAPI, epWeb})
+	host, err := peerSelector(sel(map[string]any{"reserved:host": ""}), "shop", Config{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notKubeSystem, err := peerSelector(sel(nil, map[string]any{
+		"key": "io.kubernetes.pod.namespace", "operator": "NotIn", "values": []any{"kube-system"},
+	}), "shop", Config{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name               string
+		p                  peers
+		external, explicit bool
+	}{
+		{"reserved selector", peers{selectors: []endpointSelector{host}}, true, false},
+		{"NotIn-only selector", peers{selectors: []endpointSelector{notKubeSystem}}, true, false},
+		{"CIDR, FQDN, node or group field", peers{external: true}, true, true},
+		{"entity world", peers{entities: []string{"world"}}, true, true},
+		{"entity host", peers{entities: []string{"host"}}, true, true},
+		{"entity cluster", peers{entities: []string{"cluster"}}, true, true},
+		{"entity health", peers{entities: []string{"health"}}, false, false},
+		{"selector and entity world", peers{selectors: []endpointSelector{notKubeSystem}, entities: []string{"world"}}, true, true},
+	}
+	for _, c := range cases {
+		s := c.p.resolve(eps)
+		if s.external != c.external || s.explicitExternal != c.explicit {
+			t.Errorf("%s: external=%v explicitExternal=%v, want %v and %v", c.name, s.external, s.explicitExternal, c.external, c.explicit)
+		}
+	}
+}

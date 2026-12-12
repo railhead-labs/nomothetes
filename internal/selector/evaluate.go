@@ -1,6 +1,9 @@
 package selector
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // endpoint is an Endpoint with parsed labels.
 type endpoint struct {
@@ -29,11 +32,14 @@ func (r *rule) selects(e endpoint) bool {
 }
 
 // parseLive parses policies the cluster holds. Objects the cilium-agent would
-// refuse are skipped: a restarted agent imports nothing from them. Objects
-// that are not Cilium policies or NetworkPolicies are an error.
+// refuse are skipped: a restarted agent imports nothing from them. A nil
+// object, or one that is not a Cilium policy or NetworkPolicy, is an error.
 func parseLive(p Policies, cfg Config) ([]*policy, []*netpol, error) {
 	var ps []*policy
 	for _, o := range p.Cilium {
+		if o == nil {
+			return nil, nil, errors.New("selector: Policies.Cilium holds a nil object")
+		}
 		if k := o.GetKind(); k != kindCNP && k != kindCCNP {
 			return nil, nil, fmt.Errorf("%s %s/%s is not a Cilium network policy", k, o.GetNamespace(), o.GetName())
 		}
@@ -43,6 +49,9 @@ func parseLive(p Policies, cfg Config) ([]*policy, []*netpol, error) {
 	}
 	var nps []*netpol
 	for _, o := range p.NetworkPolicies {
+		if o == nil {
+			return nil, nil, errors.New("selector: Policies.NetworkPolicies holds a nil object")
+		}
 		if o.GetKind() != kindNetworkPolicy {
 			return nil, nil, fmt.Errorf("%s %s/%s is not a NetworkPolicy", o.GetKind(), o.GetNamespace(), o.GetName())
 		}

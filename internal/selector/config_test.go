@@ -1,6 +1,8 @@
 package selector
 
 import (
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/nomothetes/nomothetes/internal/findings"
@@ -80,5 +82,46 @@ func TestConfigFromInfoNonDefaultDenyFalseIsEvaluable(t *testing.T) {
 	cfg, fs := ConfigFromInfo(c, 20)
 	if len(fs) != 0 || cfg.NonDefaultDenyPolicies {
 		t.Fatalf("cfg = %+v, findings %v; want evaluable with NonDefaultDenyPolicies false", cfg, codes(fs))
+	}
+}
+
+// Cilium trims every cilium-config value (ReadDirConfig, bytes.TrimSpace) and
+// lowercases enable-policy (option.Config.Populate, strings.ToLower). Its
+// booleans go through strconv.ParseBool (viper GetBool via cast.ToBoolE, and
+// the hive config decoder for policy-default-local-cluster).
+func TestConfigFromInfoNormalisesValues(t *testing.T) {
+	c := helmConfig()
+	c.EnablePolicy = " Default\n"
+	c.ClusterName = "  c1 \n"
+	c.EnableNonDefaultDenyPolicies = " True "
+	c.PolicyDefaultLocalCluster = " FALSE\n"
+	c.EnableK8sNetworkPolicy = " 0 "
+	cfg, fs := ConfigFromInfo(c, 20)
+	want := Config{ClusterName: "c1", PolicyDefaultLocalCluster: false, NonDefaultDenyPolicies: true,
+		EnablePolicy: "default", K8sNetworkPolicy: false}
+	if len(fs) != 0 || cfg != want {
+		t.Fatalf("cfg = %+v, findings %v; want %+v", cfg, codes(fs), want)
+	}
+
+	c = helmConfig()
+	c.EnablePolicy = " NEVER "
+	if _, fs := ConfigFromInfo(c, 20); len(fs) != 1 || fs[0].Code != findings.EVAL003 || fs[0].Observed.Detail != "cilium-config enable-policy is never" {
+		t.Fatalf("findings = %+v, want EVAL-003 for never", fs)
+	}
+
+	c = helmConfig()
+	c.ClusterName = "   "
+	if cfg, _ := ConfigFromInfo(c, 20); cfg.ClusterName != "default" {
+		t.Fatalf("a blank cluster-name is absent: cfg = %+v", cfg)
+	}
+
+	// An explicit policy-default-local-cluster beats the minor's default.
+	for minor, raw := range map[int]string{18: " true ", 19: "False", 20: " 0"} {
+		c = helmConfig()
+		c.PolicyDefaultLocalCluster = raw
+		want, _ := strconv.ParseBool(strings.TrimSpace(raw))
+		if cfg, _ := ConfigFromInfo(c, minor); cfg.PolicyDefaultLocalCluster != want {
+			t.Errorf("minor %d, policy-default-local-cluster %q: got %v, want %v", minor, raw, cfg.PolicyDefaultLocalCluster, want)
+		}
 	}
 }

@@ -81,6 +81,59 @@ func TestParsePolicyRejectsWhatTheAgentRejects(t *testing.T) {
 	}
 }
 
+// Rule.Sanitize refuses an entry with two non-empty L3 peer fields
+// (rule_validation.go l3Members, "combining %s and %s is not supported yet")
+// and an entry with both toPorts and icmps (errUnsupportedICMPWithToPorts),
+// for allow and deny entries alike, on Cilium 1.18 to 1.20.
+func TestParsePolicyRejectsEntriesTheAgentRejects(t *testing.T) {
+	base := `{apiVersion: cilium.io/v2, kind: CiliumNetworkPolicy, metadata: {name: p, namespace: shop}, spec: {endpointSelector: {}, DIR: [RULE]}}`
+	cases := []struct{ name, dir, rule, want string }{
+		{"toEndpoints with toCIDR", "egress", `{toEndpoints: [{}], toCIDR: [10.0.0.0/8]}`, "combining toEndpoints and toCIDR"},
+		{"toFQDNs with toEndpoints", "egress", `{toEndpoints: [{}], toFQDNs: [{matchName: example.com}], toPorts: [{ports: [{port: "443"}]}]}`, "combining toEndpoints and toFQDNs"},
+		{"toServices with toEndpoints", "egress", `{toEndpoints: [{}], toServices: [{k8sService: {serviceName: s, namespace: shop}}]}`, "combining toEndpoints and toServices"},
+		{"toEntities with toNodes", "egress", `{toEntities: [world], toNodes: [{}]}`, "combining toEntities and toNodes"},
+		{"toCIDRSet with toGroups", "egress", `{toCIDRSet: [{cidr: 10.0.0.0/8}], toGroups: [{aws: {securityGroupsIds: [sg-1]}}]}`, "combining toCIDRSet and toGroups"},
+		{"fromEndpoints with fromCIDRSet", "ingress", `{fromEndpoints: [{}], fromCIDRSet: [{cidr: 10.0.0.0/8}]}`, "combining fromEndpoints and fromCIDRSet"},
+		{"fromEntities with fromGroups", "ingress", `{fromEntities: [world], fromGroups: [{aws: {securityGroupsIds: [sg-1]}}]}`, "combining fromEntities and fromGroups"},
+		{"egressDeny toEndpoints with toEntities", "egressDeny", `{toEndpoints: [{}], toEntities: [world]}`, "combining toEndpoints and toEntities"},
+		{"ingressDeny fromCIDR with fromNodes", "ingressDeny", `{fromCIDR: [10.0.0.0/8], fromNodes: [{}]}`, "combining fromCIDR and fromNodes"},
+		{"toPorts with icmps", "egress", `{toEndpoints: [{}], toPorts: [{ports: [{port: "80"}]}], icmps: [{fields: [{type: 8}]}]}`, "icmps"},
+		{"portless toPorts entry with icmps", "egress", `{toEndpoints: [{}], toPorts: [{}], icmps: [{fields: [{type: 8}]}]}`, "icmps"},
+		{"ingress toPorts with icmps", "ingress", `{toPorts: [{ports: [{port: "80"}]}], icmps: [{}]}`, "icmps"},
+		{"egressDeny toPorts with icmps", "egressDeny", `{toEntities: [world], toPorts: [{ports: [{port: "80"}]}], icmps: [{fields: [{type: 8}]}]}`, "icmps"},
+	}
+	for _, c := range cases {
+		doc := strings.NewReplacer("DIR", c.dir, "RULE", c.rule).Replace(base)
+		_, err := parsePolicy(obj(t, doc), nddOn)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want one mentioning %q", c.name, err, c.want)
+		}
+	}
+}
+
+// An empty or null L3 list counts as zero in l3Members, toRequires and
+// fromRequires are not peer fields, and an empty toPorts list beside icmps is
+// no toPorts, so the agent accepts these entries.
+func TestParsePolicyAcceptsEntriesTheAgentAccepts(t *testing.T) {
+	base := `{apiVersion: cilium.io/v2, kind: CiliumNetworkPolicy, metadata: {name: p, namespace: shop}, spec: {endpointSelector: {}, DIR: [RULE]}}`
+	cases := []struct{ name, dir, rule string }{
+		{"empty list beside a filled one", "egress", `{toEndpoints: [], toCIDR: [10.0.0.0/8]}`},
+		{"null beside a filled list", "egress", `{toEndpoints: null, toCIDR: [10.0.0.0/8]}`},
+		{"empty toFQDNs beside endpoints", "egress", `{toEndpoints: [{}], toFQDNs: []}`},
+		{"toRequires beside endpoints", "egress", `{toEndpoints: [{}], toRequires: [{matchLabels: {env: prod}}]}`},
+		{"fromRequires beside entities", "ingress", `{fromEntities: [world], fromRequires: [{matchLabels: {env: prod}}]}`},
+		{"empty toPorts beside icmps", "egress", `{toEndpoints: [{}], toPorts: [], icmps: [{fields: [{type: 8}]}]}`},
+		{"null icmps beside toPorts", "egress", `{toEndpoints: [{}], toPorts: [{ports: [{port: "80"}]}], icmps: null}`},
+		{"egressDeny has no toFQDNs field", "egressDeny", `{toEndpoints: [{}], toFQDNs: [{matchName: example.com}]}`},
+	}
+	for _, c := range cases {
+		doc := strings.NewReplacer("DIR", c.dir, "RULE", c.rule).Replace(base)
+		if _, err := parsePolicy(obj(t, doc), nddOn); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
 func TestParsePolicySpecsAndNodeRules(t *testing.T) {
 	p := mustPolicy(t, nddOn, `
 apiVersion: cilium.io/v2
@@ -182,7 +235,10 @@ func TestParseAllowPortlessToPorts(t *testing.T) {
 		{"empty ports list without peers allows nothing", `{toPorts: [{ports: []}]}`, 0, 0},
 		{"L7 rules without ports allow nothing", `{toEndpoints: [{}], toPorts: [{rules: {http: [{method: GET}]}}]}`, 0, 0},
 		{"portless entry is dropped beside one with ports", `{toEndpoints: [{}], toPorts: [{}, {ports: [{port: "80"}]}]}`, 1, 1},
-		{"portless entry with icmps keeps the ICMP allow", `{toEndpoints: [{}], toPorts: [{}], icmps: [{fields: [{type: 8}]}]}`, 1, 0},
+		// The agent refuses toPorts beside icmps (errUnsupportedICMPWithToPorts),
+		// so a portless toPorts entry cannot sit beside icmps; an empty toPorts
+		// list can, and the ICMP allow stays.
+		{"empty toPorts list with icmps keeps the ICMP allow", `{toEndpoints: [{}], toPorts: [], icmps: [{fields: [{type: 8}]}]}`, 1, 0},
 	}
 	for _, c := range cases {
 		p := mustPolicy(t, nddOn, strings.Replace(base, "RULE", c.rule, 1))
@@ -199,6 +255,82 @@ func TestParseAllowPortlessToPorts(t *testing.T) {
 		}
 		if a := d.allows[0]; len(a.ports) != c.nPorts || a.l3Only {
 			t.Errorf("%s: allow = %+v", c.name, a)
+		}
+	}
+}
+
+// An icmps entry without fields merges no filter in Cilium 1.18 to 1.20
+// (ICMPRule.GetPortProtocols returns one entry per field), and it still makes
+// the entry not L3-only, so it allows nothing.
+func TestParseAllowFieldlessICMPs(t *testing.T) {
+	base := `{apiVersion: cilium.io/v2, kind: CiliumNetworkPolicy, metadata: {name: p, namespace: shop}, spec: {endpointSelector: {}, egress: [RULE]}}`
+	cases := []struct {
+		name    string
+		rule    string
+		nAllows int
+	}{
+		{"icmps entry without fields allows nothing", `{toEndpoints: [{}], icmps: [{}]}`, 0},
+		{"icmps entry with an empty fields list allows nothing", `{toEndpoints: [{}], icmps: [{fields: []}]}`, 0},
+		{"icmps without peers and without fields allows nothing", `{icmps: [{fields: null}]}`, 0},
+		{"a fieldless entry beside one with fields keeps the ICMP allow", `{toEndpoints: [{}], icmps: [{}, {fields: [{type: 8}]}]}`, 1},
+	}
+	for _, c := range cases {
+		p := mustPolicy(t, nddOn, strings.Replace(base, "RULE", c.rule, 1))
+		d := p.rules[0].dirs[1]
+		if !d.present || !d.defaultDeny {
+			t.Errorf("%s: egress should be present and default-deny: %+v", c.name, d)
+		}
+		if len(d.allows) != c.nAllows {
+			t.Errorf("%s: %d allows, want %d", c.name, len(d.allows), c.nAllows)
+			continue
+		}
+		if c.nAllows == 1 && (d.allows[0].l3Only || len(d.allows[0].ports) != 0) {
+			t.Errorf("%s: allow = %+v", c.name, d.allows[0])
+		}
+	}
+}
+
+// Deny entries are parsed like allow entries, without L7 rules or toFQDNs:
+// the agent's PortDenyRule has only ports, and EgressDenyRule has no toFQDNs.
+func TestParseDeny(t *testing.T) {
+	base := `{apiVersion: cilium.io/v2, kind: CiliumNetworkPolicy, metadata: {name: p, namespace: shop}, spec: {endpointSelector: {}, egressDeny: [RULE]}}`
+	cases := []struct {
+		name     string
+		rule     string
+		nDenies  int
+		all      bool
+		external bool
+		l3Only   bool
+		nPorts   int
+	}{
+		{"empty entry denies nothing", `{}`, 0, false, false, false, 0},
+		{"entity cluster", `{toEntities: [cluster]}`, 1, false, true, true, 0},
+		{"ports without peers deny every peer", `{toPorts: [{ports: [{port: "53", protocol: UDP}]}]}`, 1, true, false, false, 1},
+		{"portless toPorts entry denies nothing", `{toEntities: [world], toPorts: [{}]}`, 0, false, false, false, 0},
+		{"fieldless icmps deny nothing", `{toEntities: [world], icmps: [{}]}`, 0, false, false, false, 0},
+		{"empty endpoint list denies nothing", `{toEndpoints: []}`, 0, false, false, false, 0},
+		{"empty endpoint list beside services denies nothing", `{toEndpoints: [], toServices: [{k8sService: {serviceName: s, namespace: shop}}]}`, 0, false, false, false, 0},
+		// Nothing fills in a deny entry's toServices, so it is no L3 field:
+		// with ports it denies them to every peer, alone it denies nothing.
+		{"services with ports deny every peer", `{toServices: [{k8sService: {serviceName: s, namespace: shop}}], toPorts: [{ports: [{port: "53"}]}]}`, 1, true, false, false, 1},
+		{"services alone deny nothing", `{toServices: [{k8sService: {serviceName: s, namespace: shop}}]}`, 0, false, false, false, 0},
+		{"toFQDNs is no deny field", `{toFQDNs: [{matchName: example.com}]}`, 0, false, false, false, 0},
+		{"L7 rules are ignored", `{toEntities: [world], toPorts: [{ports: [{port: "53", protocol: UDP}], rules: {dns: [{matchName: example.com}]}}]}`, 1, false, true, false, 1},
+	}
+	for _, c := range cases {
+		p := mustPolicy(t, nddOn, strings.Replace(base, "RULE", c.rule, 1))
+		d := p.rules[0].dirs[1]
+		if len(d.denies) != c.nDenies || len(d.allows) != 0 {
+			t.Errorf("%s: %d denies and %d allows, want %d and 0", c.name, len(d.denies), len(d.allows), c.nDenies)
+			continue
+		}
+		if c.nDenies == 0 {
+			continue
+		}
+		dn := d.denies[0]
+		ps := dn.peers.resolve(nil)
+		if ps.all != c.all || ps.external != c.external || dn.l3Only != c.l3Only || len(dn.ports) != c.nPorts {
+			t.Errorf("%s: deny = %+v, resolved %+v", c.name, dn, ps)
 		}
 	}
 }

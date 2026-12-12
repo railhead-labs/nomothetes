@@ -72,12 +72,22 @@ type allowRule struct {
 	fqdn   bool       // toFQDNs is set
 }
 
+// denyRule is one ingressDeny or egressDeny entry that denies something. The
+// agent's deny entries carry no L7 rules (PortDenyRule holds only ports), and
+// EgressDenyRule has no toFQDNs.
+type denyRule struct {
+	peers  peers
+	l3Only bool        // no toPorts and no icmps: every port
+	ports  []portProto // the ports of its toPorts entries
+}
+
 // dirRules is one direction of a rule.
 type dirRules struct {
 	present     bool // the direction has allow or deny entries
 	defaultDeny bool // its entries turn the direction default-deny
 	denyOnly    bool // deny entries and no allow entries
 	allows      []*allowRule
+	denies      []*denyRule
 }
 
 // rule is one Cilium rule (spec, or one entry of specs).
@@ -243,6 +253,19 @@ func parseRule(m map[string]any, namespace string, cfg Config) (*rule, error) {
 				dr.allows = append(dr.allows, a)
 			}
 		}
+		for j, item := range denies {
+			dm, ok := item.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("%sDeny[%d] must be a map", d, j)
+			}
+			dn, err := parseDeny(dm, d, namespace, cfg, matchesInit)
+			if err != nil {
+				return nil, fmt.Errorf("%sDeny[%d]: %w", d, j, err)
+			}
+			if dn != nil {
+				dr.denies = append(dr.denies, dn)
+			}
+		}
 	}
 	if total == 0 {
 		return nil, errors.New("a rule must have at least one of ingress, ingressDeny, egress or egressDeny")
@@ -250,12 +273,102 @@ func parseRule(m map[string]any, namespace string, cfg Config) (*rule, error) {
 	return r, nil
 }
 
-// parseAllow parses one allow entry. It returns nil when the entry allows
-// nothing: an empty entry ("- {}"), any explicitly empty endpoint, entity,
-// CIDR, CIDR-set or node list (even beside a filled-in L3 field), L3 fields
-// that select nothing, or toPorts entries that all lack ports with no icmps.
+// parseAllow parses one allow entry (parseEntry).
+func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, matchesInit bool) (*allowRule, error) {
+	return parseEntry(m, d, false, namespace, cfg, matchesInit)
+}
+
+// parseDeny parses one deny entry (parseEntry). It returns nil when the entry
+// denies nothing.
+func parseDeny(m map[string]any, d Direction, namespace string, cfg Config, matchesInit bool) (*denyRule, error) {
+	a, err := parseEntry(m, d, true, namespace, cfg, matchesInit)
+	if a == nil || err != nil {
+		return nil, err
+	}
+	dn := &denyRule{peers: a.peers, l3Only: a.l3Only}
+	for _, pr := range a.ports {
+		dn.ports = append(dn.ports, pr.ports...)
+	}
+	return dn, nil
+}
+
+// l3Members lists the peer fields of one entry that Cilium's Rule.Sanitize
+// allows at most one of (pkg/policy/api/rule_validation.go at 1.18.17,
+// 1.19.11 and 1.20.5: IngressCommonRule.sanitize, EgressCommonRule.l3Members,
+// and EgressRule.l3Members, which adds ToFQDNs for allow entries only).
+func l3Members(d Direction, deny bool) []string {
+	prefix := "from"
+	if d == Egress {
+		prefix = "to"
+	}
+	var out []string
+	for _, f := range []string{"Endpoints", "CIDR", "CIDRSet", "Entities", "Nodes", "Groups"} {
+		out = append(out, prefix+f)
+	}
+	if d == Egress {
+		out = append(out, "toServices")
+		if !deny {
+			out = append(out, "toFQDNs")
+		}
+	}
+	return out
+}
+
+// checkEntry repeats two checks the agent's Rule.Sanitize makes on every allow
+// and deny entry, the same at Cilium 1.18.17, 1.19.11 and 1.20.5
+// (pkg/policy/api/rule_validation.go):
+//   - at most one non-empty L3 peer field (IngressCommonRule.sanitize and
+//     EgressCommonRule.sanitize: "combining %s and %s is not supported yet").
+//     A field counts by its length, so an empty list or null beside a filled
+//     one passes. The user's toEndpoints and toCIDRSet entries are never
+//     Generated (that field is not in the JSON), so they count beside
+//     toServices. fromRequires and toRequires are not peer fields, and
+//     toPorts may sit beside any peer field (l3DependentL4Support is true for
+//     each).
+//   - not both a non-empty toPorts and a non-empty icmps
+//     (errUnsupportedICMPWithToPorts).
+//
+// A failure makes the agent refuse the whole policy.
+func checkEntry(m map[string]any, d Direction, deny bool) error {
+	var set []string
+	for _, f := range l3Members(d, deny) {
+		if list, _ := m[f].([]any); len(list) > 0 {
+			set = append(set, f)
+		}
+	}
+	if len(set) > 1 {
+		return fmt.Errorf("combining %s and %s is not supported", set[0], set[1])
+	}
+	toPorts, _ := m["toPorts"].([]any)
+	icmps, _ := m["icmps"].([]any)
+	if len(toPorts) > 0 && len(icmps) > 0 {
+		return errors.New("icmps may not be combined with toPorts in one entry")
+	}
+	return nil
+}
+
+// parseEntry parses one allow entry, or one deny entry when deny is true. It
+// returns an error when the agent would refuse the entry (checkEntry). It
+// returns nil when the entry allows (or denies) nothing: an empty entry
+// ("- {}"), any explicitly empty endpoint, entity, CIDR, CIDR-set or node
+// list (even beside a filled-in L3 field), L3 fields that select nothing, or
+// toPorts entries that all lack ports and icmps entries that all lack fields.
 // An empty toFQDNs, toGroups, fromGroups or toServices list is not an L3
 // field, because Cilium treats it as missing.
+//
+// An icmps entry without fields merges no filter (ICMPRule.GetPortProtocols
+// returns one port per field, at 1.18.17, 1.19.11 and 1.20.5), yet the entry
+// is not L3-only either, so it allows nothing, as a toPorts entry without
+// ports does.
+//
+// A deny entry is read the same way, with three differences. Its toPorts
+// entries hold only ports (PortDenyRule; L7 rules are ignored). It has no
+// toFQDNs. Its toServices is never filled in, because the service watcher
+// (pkg/policy/k8s/service.go processRule) rewrites only egress allow entries,
+// so toServices is no L3 field there and an empty toEndpoints or toCIDRSet
+// beside it selects nothing (1.18 EgressDenyRule
+// GetDestinationEndpointSelectorsWithRequirements; 1.20 RulesToPolicyEntries
+// passes no toServices to mergeEndpointSelectors).
 //
 // Cilium 1.19 and 1.20 (mergeEndpointSelectors) and 1.18
 // (getAggregatedSelectors, Get*EndpointSelectorsWithRequirements) select
@@ -271,7 +384,10 @@ func parseRule(m map[string]any, namespace string, cfg Config) (*rule, error) {
 // empty toEntities, toCIDR or toCIDRSet beside a non-empty toFQDNs still
 // selects the FQDNs (EgressRule.SetAggregatedSelectors appends them after the
 // check); Config has no Cilium minor, so this follows 1.19 and 1.20.
-func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, matchesInit bool) (*allowRule, error) {
+func parseEntry(m map[string]any, d Direction, deny bool, namespace string, cfg Config, matchesInit bool) (*allowRule, error) {
+	if err := checkEntry(m, d, deny); err != nil {
+		return nil, err
+	}
 	prefix := "from"
 	if d == Egress {
 		prefix = "to"
@@ -314,7 +430,7 @@ func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, mat
 	}
 
 	externalFields := []string{prefix + "CIDR", prefix + "CIDRSet", prefix + "Nodes", prefix + "Groups"}
-	if d == Egress {
+	if d == Egress && !deny {
 		externalFields = append(externalFields, "toFQDNs")
 	}
 	for _, f := range externalFields {
@@ -339,11 +455,12 @@ func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, mat
 		a.peers.external = a.peers.external || len(list) > 0
 		a.fqdn = a.fqdn || (f == "toFQDNs" && len(list) > 0)
 	}
-	if d == Egress {
+	if d == Egress && !deny {
 		// toServices can select backends that are CiliumEndpoints or not;
 		// check cannot resolve them, so they count as every peer. Cilium
 		// zeroes L3 for toServices only when the list is non-empty, so an
-		// empty list is the same as a missing field.
+		// empty list is the same as a missing field. In a deny entry nothing
+		// fills toServices in, so it is no L3 field there (parseEntry).
 		list, _, err := listField(m, "toServices")
 		if err != nil {
 			return nil, err
@@ -361,7 +478,12 @@ func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, mat
 		if !ok {
 			return nil, fmt.Errorf("toPorts[%d] must be a map", i)
 		}
-		pr, err := parsePortRule(pm)
+		var pr portRule
+		if deny {
+			pr.ports, err = parsePorts(pm) // PortDenyRule holds only ports
+		} else {
+			pr, err = parsePortRule(pm)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("toPorts[%d]: %w", i, err)
 		}
@@ -376,19 +498,34 @@ func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, mat
 	if err != nil {
 		return nil, err
 	}
+	icmpTypes := 0 // icmps entries with fields: only those merge a filter
+	for i, item := range icmps {
+		im, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("icmps[%d] must be a map", i)
+		}
+		fields, _, err := listField(im, "fields")
+		if err != nil {
+			return nil, fmt.Errorf("icmps[%d]: %w", i, err)
+		}
+		if len(fields) > 0 {
+			icmpTypes++
+		}
+	}
 	a.l3Only = len(toPorts) == 0 && len(icmps) == 0
-	if !a.l3Only && len(a.ports) == 0 && len(icmps) == 0 {
-		// Every toPorts entry lacks ports. The entry still has L4, so it is
-		// not L3-only either: it allows nothing.
+	if !a.l3Only && len(a.ports) == 0 && icmpTypes == 0 {
+		// Every toPorts entry lacks ports and every icmps entry lacks
+		// fields. The entry still has L4, so it is not L3-only either: it
+		// allows nothing.
 		return nil, nil
 	}
-	if emptyFixed || (emptyList && !a.peers.all) {
+	if emptyFixed || (emptyList && (deny || !a.peers.all)) {
 		// One empty endpoint, entity, CIDR, CIDR-set or node list makes
 		// Cilium select nothing, whatever the other L3 fields hold. With
-		// toServices (a.peers.all here), the watcher appends generated
-		// entries only to toEndpoints or toCIDRSet, so only an empty one of
-		// those two can be filled in; an empty entity, CIDR or node list
-		// stays empty.
+		// toServices in an allow entry (a.peers.all here), the watcher
+		// appends generated entries only to toEndpoints or toCIDRSet, so only
+		// an empty one of those two can be filled in; an empty entity, CIDR
+		// or node list stays empty, and so does every list of a deny entry.
 		return nil, nil
 	}
 
@@ -405,50 +542,11 @@ func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, mat
 
 func parsePortRule(m map[string]any) (portRule, error) {
 	var pr portRule
-	ports, _, err := listField(m, "ports")
+	ports, err := parsePorts(m)
 	if err != nil {
 		return pr, err
 	}
-	for i, item := range ports {
-		pm, ok := item.(map[string]any)
-		if !ok {
-			return pr, fmt.Errorf("ports[%d] must be a map", i)
-		}
-		pp := portProto{protocol: "ANY"}
-		switch v := pm["port"].(type) {
-		case nil:
-		case string:
-			pp.port = v
-		case int64:
-			pp.port = strconv.FormatInt(v, 10)
-		case float64:
-			pp.port = strconv.FormatInt(int64(v), 10)
-		default:
-			return pr, fmt.Errorf("ports[%d].port must be a string or number", i)
-		}
-		switch v := pm["endPort"].(type) {
-		case nil:
-		case int64:
-			pp.endPort = int32(v)
-		case float64:
-			pp.endPort = int32(v)
-		default:
-			return pr, fmt.Errorf("ports[%d].endPort must be a number", i)
-		}
-		switch v := pm["protocol"].(type) {
-		case nil:
-		case string:
-			if v != "" {
-				pp.protocol = strings.ToUpper(v)
-			}
-			if !slices.Contains(ciliumProtocols, pp.protocol) {
-				return pr, fmt.Errorf("ports[%d].protocol %q is not a protocol Cilium knows", i, v)
-			}
-		default:
-			return pr, fmt.Errorf("ports[%d].protocol must be a string", i)
-		}
-		pr.ports = append(pr.ports, pp)
-	}
+	pr.ports = ports
 	rules, _, err := mapField(m, "rules")
 	if err != nil {
 		return pr, err
@@ -480,6 +578,56 @@ func parsePortRule(m map[string]any) (portRule, error) {
 		pr.l7 = l7DNSAll
 	}
 	return pr, nil
+}
+
+// parsePorts reads the ports list of one toPorts entry.
+func parsePorts(m map[string]any) ([]portProto, error) {
+	var out []portProto
+	ports, _, err := listField(m, "ports")
+	if err != nil {
+		return nil, err
+	}
+	for i, item := range ports {
+		pm, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("ports[%d] must be a map", i)
+		}
+		pp := portProto{protocol: "ANY"}
+		switch v := pm["port"].(type) {
+		case nil:
+		case string:
+			pp.port = v
+		case int64:
+			pp.port = strconv.FormatInt(v, 10)
+		case float64:
+			pp.port = strconv.FormatInt(int64(v), 10)
+		default:
+			return nil, fmt.Errorf("ports[%d].port must be a string or number", i)
+		}
+		switch v := pm["endPort"].(type) {
+		case nil:
+		case int64:
+			pp.endPort = int32(v)
+		case float64:
+			pp.endPort = int32(v)
+		default:
+			return nil, fmt.Errorf("ports[%d].endPort must be a number", i)
+		}
+		switch v := pm["protocol"].(type) {
+		case nil:
+		case string:
+			if v != "" {
+				pp.protocol = strings.ToUpper(v)
+			}
+			if !slices.Contains(ciliumProtocols, pp.protocol) {
+				return nil, fmt.Errorf("ports[%d].protocol %q is not a protocol Cilium knows", i, v)
+			}
+		default:
+			return nil, fmt.Errorf("ports[%d].protocol must be a string", i)
+		}
+		out = append(out, pp)
+	}
+	return out, nil
 }
 
 // parseNetworkPolicy parses a networking.k8s.io/v1 NetworkPolicy the way

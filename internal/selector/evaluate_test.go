@@ -72,6 +72,12 @@ func TestEvaluate(t *testing.T) {
 		{"invalid live CNP is skipped", nddOn, func(t *testing.T) Policies {
 			return Policies{Cilium: []*unstructured.Unstructured{cnp(t, "shop", "a", `{endpointSelector: {}, ingress: []}`)}}
 		}, []string{"--", "--", "--", "ie", "--"}},
+		{"live CNP combining two peer kinds is skipped", nddOn, func(t *testing.T) Policies {
+			return Policies{Cilium: []*unstructured.Unstructured{cnp(t, "shop", "a", `{endpointSelector: {}, egress: [{toEndpoints: [{}], toCIDR: [10.0.0.0/8]}]}`)}}
+		}, []string{"--", "--", "--", "ie", "--"}},
+		{"live CNP with toPorts beside icmps is skipped", nddOn, func(t *testing.T) Policies {
+			return Policies{Cilium: []*unstructured.Unstructured{cnp(t, "shop", "a", `{endpointSelector: {}, ingress: [{toPorts: [{ports: [{port: "80"}]}], icmps: [{fields: [{type: 8}]}]}]}`)}}
+		}, []string{"--", "--", "--", "ie", "--"}},
 		{"NetworkPolicy default types", Config{NonDefaultDenyPolicies: true, K8sNetworkPolicy: true}, func(t *testing.T) Policies {
 			return Policies{NetworkPolicies: []*unstructured.Unstructured{knp(t, "shop", "n", `{podSelector: {matchLabels: {app: web}}}`)}}
 		}, []string{"--", "i-", "--", "ie", "--"}},
@@ -144,5 +150,14 @@ func TestEvaluateRejectsOtherKinds(t *testing.T) {
 	}
 	if _, err := Evaluate(Policies{NetworkPolicies: []*unstructured.Unstructured{cm}}, nddOn, nil); err == nil {
 		t.Fatal("a ConfigMap in Policies.NetworkPolicies must be an error")
+	}
+}
+
+func TestEvaluateRejectsNilObjects(t *testing.T) {
+	if _, err := Evaluate(Policies{Cilium: []*unstructured.Unstructured{nil}}, nddOn, nil); err == nil {
+		t.Fatal("a nil object in Policies.Cilium must be an error")
+	}
+	if _, err := Evaluate(Policies{NetworkPolicies: []*unstructured.Unstructured{nil}}, nddOn, nil); err == nil {
+		t.Fatal("a nil object in Policies.NetworkPolicies must be an error")
 	}
 }

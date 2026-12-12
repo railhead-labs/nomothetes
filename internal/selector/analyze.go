@@ -27,16 +27,27 @@ type analysis struct {
 	all       []*policy // after the change: live minus replaced, plus primaries
 	enforcing []*policy // all, minus live candidates
 	cands     []change
+	// applied are the policies whose rules apply after the change, for the
+	// DNS check (CNP-002) and the toFQDNs check (CNP-008): enforcing, plus
+	// the live candidates and the change's candidates while
+	// enable-non-default-deny-policies is true. When it is false the
+	// operator writes no candidate and deletes an existing one (CNP-012,
+	// ShadowUnsafe), so no candidate's rules apply.
+	applied   []*policy
 	kubeDNS   []int // indexes of kube-dns endpoints
-	peerCache map[*allowRule]peerSet
+	peerCache map[*peers]peerSet
 }
 
-func (z *analysis) peers(a *allowRule) peerSet {
-	if s, ok := z.peerCache[a]; ok {
+func (z *analysis) peers(a *allowRule) peerSet { return z.resolve(&a.peers) }
+
+func (z *analysis) denyPeers(d *denyRule) peerSet { return z.resolve(&d.peers) }
+
+func (z *analysis) resolve(p *peers) peerSet {
+	if s, ok := z.peerCache[p]; ok {
 		return s
 	}
-	s := a.peers.resolve(z.eps)
-	z.peerCache[a] = s
+	s := p.resolve(z.eps)
+	z.peerCache[p] = s
 	return s
 }
 
@@ -65,7 +76,7 @@ func finding(code findings.Code, o *unstructured.Unstructured, detail string) fi
 //     count toward default-deny: Nomothetes renders them non-enforcing.
 //   - Flips compare Before and After. Each primary that turns endpoints
 //     default-deny gets CNP-001; CNP-007 when it does so through deny rules
-//     only; CNP-002 when an egress flip leaves no DNS allow.
+//     only; CNP-002 when an egress flip leaves no DNS allow (dnsAllowed).
 //   - Widening lists endpoint-directions that are default-deny after the
 //     change where a candidate allows something (CNP-011).
 //   - L7Bypass lists endpoint-direction-ports where a candidate's L4-only,
@@ -80,9 +91,15 @@ func finding(code findings.Code, o *unstructured.Unstructured, detail string) fi
 //
 // Findings name the child object (kind, namespace, name); the CLI maps them to
 // the policy file. Analyze returns an error only for malformed input, such as
-// a nil child or an object of another kind in in.Live.
+// a nil child, a nil object in in.Replace or in.Live, or an object of another
+// kind in in.Live.
 func Analyze(in AnalyzeInput) (*Analysis, error) {
 	out := &Analysis{Before: []EndpointState{}, After: []EndpointState{}}
+	for _, o := range in.Replace {
+		if o == nil {
+			return nil, errors.New("selector: AnalyzeInput.Replace holds a nil object")
+		}
+	}
 	var prims, cands []change
 	for _, c := range in.Add {
 		if c == nil || c.Object == nil {
@@ -120,7 +137,7 @@ func Analyze(in AnalyzeInput) (*Analysis, error) {
 	for _, o := range in.Replace {
 		replaced[objectKey(o)] = true
 	}
-	z := &analysis{eps: parseEndpoints(in.Endpoints), cands: cands, peerCache: map[*allowRule]peerSet{}}
+	z := &analysis{eps: parseEndpoints(in.Endpoints), cands: cands, peerCache: map[*peers]peerSet{}}
 	for _, p := range live {
 		if !replaced[policyKey(p)] {
 			z.all = append(z.all, p)
@@ -132,6 +149,13 @@ func Analyze(in AnalyzeInput) (*Analysis, error) {
 	for _, p := range z.all {
 		if !p.candidate {
 			z.enforcing = append(z.enforcing, p)
+		}
+	}
+	z.applied = z.enforcing
+	if in.Config.NonDefaultDenyPolicies {
+		z.applied = slices.Clone(z.all)
+		for _, c := range cands {
+			z.applied = append(z.applied, c.policy)
 		}
 	}
 	for i, e := range z.eps {
@@ -243,34 +267,86 @@ func coversDNS(p portProto) bool {
 	return lo <= 53 && 53 <= hi
 }
 
-// dnsAllowed reports whether an enforcing policy lets endpoint i send DNS:
-// an egress allow to kube-dns (or to peers check cannot rule out) on UDP 53,
-// or an L3-only allow to them.
+// dnsAllowed reports whether endpoint i can still send DNS after the change,
+// counting the rules of z.applied that select it. DNS reachability is a set
+// of targets: each visible kube-dns endpoint, and one "outside" target for a
+// resolver without a CiliumEndpoint (node-local DNS, an external resolver).
+//
+// An egress allow that covers UDP 53 (coversDNS on portsOf each toPorts
+// entry), or is L3-only, adds the targets it reaches:
+//   - each kube-dns endpoint its peers select, or every one for all peers;
+//   - the outside target when its peers are all or include an explicit
+//     non-endpoint peer (peerSet.explicitExternal: an entity other than
+//     health, init and none, or CIDR, CIDR-set, FQDN, node or group peers).
+//     An endpoint selector reaches DNS only through the kube-dns endpoints
+//     it selects, even when it may also match identities without a
+//     CiliumEndpoint (a reserved: key, or only NotIn and DoesNotExist after
+//     scoping): such a selector can exclude kube-dns while still counting
+//     as external;
+//   - when no kube-dns endpoint is visible, the outside target, whatever
+//     its peers.
+//
+// An egress deny that covers UDP 53 by the same test, or is L3-only, then
+// removes the targets it reaches, wherever the allow comes from:
+//   - each kube-dns endpoint its peers select, or every one for all peers;
+//   - the outside target when its peers are all or include any peer outside
+//     the CiliumEndpoint set (peerSet.external): an entity other than health,
+//     init and none (world, host, remote-node, cluster, kube-apiserver,
+//     ingress, unmanaged and the rest), CIDR, CIDR-set, node or group peers,
+//     and selectors that may match identities without a CiliumEndpoint. This
+//     is conservative: any of them may be the resolver.
+//
+// Deny wins over allow: Cilium 1.18.17 inserts a deny map entry that deletes
+// every allow on the same or a narrower port and protocol for the same
+// identity, and drops a later allow such a deny covers (pkg/policy/mapstate.go
+// insertWithChanges; the datapath picks a deny over an allow). An L3-only
+// deny is merged as port 0 with protocol ANY (pkg/policy/rule.go mergeEgress),
+// which covers every port. Cilium 1.19.11 and 1.20.5 encode deny above allow
+// at one priority (pkg/policy/types/entry.go ToDenyPrecedence, mapstate.go
+// insertWithChanges), and CNP and CCNP rules carry no priority. A deny
+// applies whether or not its rule is default-deny.
+//
+// DNS is allowed when at least one target is left.
 func (z *analysis) dnsAllowed(i int) bool {
-	for _, p := range z.enforcing {
+	outside := len(z.kubeDNS)
+	reached := make([]bool, outside+1) // kube-dns targets by index in z.kubeDNS, then outside
+	reach := func(ps peerSet, outsideToo, v bool) {
+		if ps.all || outsideToo {
+			reached[outside] = v
+		}
+		for t, k := range z.kubeDNS {
+			if ps.all || ps.eps[k] {
+				reached[t] = v
+			}
+		}
+	}
+	for _, p := range z.applied {
 		for _, r := range p.rules {
 			if !r.selects(z.eps[i]) {
 				continue
 			}
 			for _, a := range r.dirs[1].allows {
-				ps := z.peers(a)
-				reachesDNS := ps.all || ps.external || len(z.kubeDNS) == 0 ||
-					slices.ContainsFunc(z.kubeDNS, func(k int) bool { return ps.eps[k] })
-				if !reachesDNS {
-					continue
-				}
-				if a.l3Only {
-					return true
-				}
-				for _, pr := range a.ports {
-					if slices.ContainsFunc(portsOf(pr), coversDNS) {
-						return true
-					}
+				if a.l3Only || slices.ContainsFunc(a.ports, func(pr portRule) bool { return slices.ContainsFunc(portsOf(pr), coversDNS) }) {
+					ps := z.peers(a)
+					reach(ps, ps.explicitExternal || len(z.kubeDNS) == 0, true)
 				}
 			}
 		}
 	}
-	return false
+	for _, p := range z.applied {
+		for _, r := range p.rules {
+			if !r.selects(z.eps[i]) {
+				continue
+			}
+			for _, d := range r.dirs[1].denies {
+				if d.l3Only || slices.ContainsFunc(d.ports, coversDNS) {
+					ps := z.denyPeers(d)
+					reach(ps, ps.external, false)
+				}
+			}
+		}
+	}
+	return slices.Contains(reached, true)
 }
 
 // protectedFindings returns CNP-003 for each child that targets a protected

@@ -8,13 +8,13 @@ import (
 )
 
 // fqdnFindings returns CNP-008 for each child with toFQDNs on endpoints where
-// no policy, the change's own candidates included, has an L7 DNS rule. The
-// DNS proxy learns FQDN addresses only from such a rule.
+// no policy that applies after the change has an L7 DNS rule. The DNS proxy
+// learns FQDN addresses only from such a rule. It counts the same policies as
+// the DNS check (z.applied): live candidates and the change's own candidates
+// count only while enable-non-default-deny-policies is true, because
+// otherwise the operator writes no candidate and deletes an existing one
+// (CNP-012, ShadowUnsafe).
 func (z *analysis) fqdnFindings(changes []change) []findings.Finding {
-	withCands := slices.Clone(z.all)
-	for _, c := range z.cands {
-		withCands = append(withCands, c.policy)
-	}
 	var out []findings.Finding
 	for _, c := range changes {
 		missing := 0
@@ -22,7 +22,7 @@ func (z *analysis) fqdnFindings(changes []change) []findings.Finding {
 			usesFQDN := slices.ContainsFunc(c.policy.rules, func(r *rule) bool {
 				return r.selects(e) && slices.ContainsFunc(r.dirs[1].allows, func(a *allowRule) bool { return a.fqdn })
 			})
-			if usesFQDN && !hasDNSRule(withCands, z.eps[i]) {
+			if usesFQDN && !hasDNSRule(z.applied, z.eps[i]) {
 				missing++
 			}
 		}

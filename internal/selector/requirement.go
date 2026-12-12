@@ -94,8 +94,11 @@ var labelSourceRE = regexp.MustCompile(`^[A-Za-z0-9]+$`)
 // accepts keys this refuses, such as "k-8s:app", "$host", "app=x" and ":app",
 // and refuses keys this accepts: a key without a '/' whose source, '.' and
 // name exceed 63 characters (a key of 60 to 63 characters with no source, or
-// "k8s:" and 60 to 63 more), and a key whose source, '.' and prefix exceed 253.
-// The plan's Known limits record this gap.
+// "k8s:" and 60 to 63 more), a key whose source, '.' and prefix exceed 253,
+// and a key with a '/' whose source is not lowercase, such as
+// "K8s:app.kubernetes.io/name" or "Reserved:x/y": the source becomes part of
+// the '/' prefix, which IsQualifiedName requires to be a lowercase DNS-1123
+// subdomain. The plan's Known limits record this gap.
 func validKey(key string) error {
 	parts := strings.Split(key, ":")
 	labelKey := parts[0]
