@@ -185,3 +185,75 @@ func TestManagedPolicyCEL(t *testing.T) {
 		t.Fatalf("both the name error and the CEL error must be reported:\n%s", got)
 	}
 }
+
+// TestStandaloneObjectWithoutMetadataNeedsAName: getObjectMeta
+// (registry/customresource/validator.go) uses an empty ObjectMeta when
+// metadata is missing or null, so the API server reports metadata.name:
+// Required value, and that Required error also stops CEL.
+func TestStandaloneObjectWithoutMetadataNeedsAName(t *testing.T) {
+	s, _ := For("cilium.io/v2", "CiliumNetworkPolicy", 20)
+	for name, y := range map[string]string{
+		"no metadata":   "apiVersion: cilium.io/v2\nkind: CiliumNetworkPolicy\n",
+		"null metadata": "apiVersion: cilium.io/v2\nkind: CiliumNetworkPolicy\nmetadata: null\n",
+	} {
+		got := paths(s.Validate(obj(t, y)))
+		if !strings.Contains(got, "metadata.name: Required value") {
+			t.Errorf("%s: want metadata.name: Required value:\n%s", name, got)
+		}
+		if !strings.Contains(got, celSkipped) || strings.Contains(got, "spec or specs must be provided") {
+			t.Errorf("%s: the Required error must stop CEL:\n%s", name, got)
+		}
+	}
+	// Our CRD does not require metadata in its schema, so the name's Required
+	// error alone stops CEL here.
+	mp, _ := For("policy.nomothetes.io/v1alpha1", "ManagedPolicy", 0)
+	got := paths(mp.Validate(obj(t, "apiVersion: policy.nomothetes.io/v1alpha1\nkind: ManagedPolicy\nspec: {}\n")))
+	if !strings.Contains(got, "metadata.name: Required value") || !strings.Contains(got, celSkipped) || strings.Contains(got, "spec.resource or spec.candidate must be set") {
+		t.Errorf("MP without metadata: want metadata.name: Required value and no CEL:\n%s", got)
+	}
+}
+
+// TestValidateEmbedded: an embedded object gets the API server's
+// embedded-resource check (objectmeta.Validate with isResourceRoot), which
+// requires apiVersion and kind but neither metadata nor a name. Everything
+// else is checked as Validate checks it.
+func TestValidateEmbedded(t *testing.T) {
+	const meta = "metadata: {name: api, namespace: shop}\n"
+	for _, m := range CiliumMinors {
+		s, _ := For("cilium.io/v2", "CiliumNetworkPolicy", m)
+		for name, y := range map[string]string{
+			"named":          goodCNP,
+			"namespace only": strings.Replace(goodCNP, meta, "metadata: {namespace: shop}\n", 1),
+			"no metadata":    strings.Replace(goodCNP, meta, "", 1),
+			"null metadata":  strings.Replace(goodCNP, meta, "metadata: null\n", 1),
+		} {
+			o := obj(t, y)
+			if v := s.ValidateEmbedded(o); len(v) != 0 {
+				t.Errorf("minor %d, %s: %s", m, name, paths(v))
+			}
+			if _, ok := obj(t, y)["metadata"]; !ok {
+				if _, added := o["metadata"]; added {
+					t.Fatal("ValidateEmbedded must not modify its input")
+				}
+			}
+		}
+	}
+	s, _ := For("cilium.io/v2", "CiliumNetworkPolicy", 20)
+	cases := map[string]struct{ from, to, want string }{
+		"bad label":     {"namespace: shop}", "namespace: shop, labels: {\"not a key\": x}}", "metadata.labels: Invalid value"},
+		"bad namespace": {"namespace: shop}", "namespace: Bad_NS}", "metadata.namespace: Invalid value"},
+		"unknown field": {"endpointSelector", "endpointSelectr", "spec.endpointSelectr: unknown field"},
+		"bad port":      {`"8080"`, `"http-not-a-port!"`, "spec.ingress[0].toPorts[0].ports[0].port"},
+		"no kind":       {"kind: CiliumNetworkPolicy\n", "", "kind: Required value"},
+	}
+	for name, c := range cases {
+		got := paths(s.ValidateEmbedded(obj(t, strings.Replace(goodCNP, c.from, c.to, 1))))
+		if !strings.Contains(got, c.want) {
+			t.Errorf("%s: violations:\n%s\nwant %q", name, got, c.want)
+		}
+	}
+	noRules := obj(t, "apiVersion: cilium.io/v2\nkind: CiliumNetworkPolicy\nmetadata: {namespace: shop}\n")
+	if got := paths(s.ValidateEmbedded(noRules)); !strings.Contains(got, "spec or specs must be provided") {
+		t.Fatalf("CEL must still run on an embedded object:\n%s", got)
+	}
+}

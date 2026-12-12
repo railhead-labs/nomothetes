@@ -12,6 +12,7 @@ import (
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/pruning"
 	apiservervalidation "k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
 	metavalidation "k8s.io/apimachinery/pkg/api/validation"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
@@ -33,12 +34,24 @@ type Violation struct {
 // embedded resources, list types and x-kubernetes-validations (CEL). obj is
 // not modified. Violations are sorted by path.
 func (s *Schema) Validate(obj map[string]any) []Violation {
+	return s.validate(obj, false)
+}
+
+// validate is Validate, or ValidateEmbedded when embedded is true.
+func (s *Schema) validate(obj map[string]any, embedded bool) []Violation {
 	o := runtime.DeepCopyJSON(obj)
 	var out []Violation
 	for _, p := range pruning.PruneWithOptions(o, s.structural, true, structuralschema.UnknownFieldPathOptions{TrackUnknownFieldPaths: true}) {
 		out = append(out, Violation{Path: p, Detail: "unknown field", Unknown: true})
 	}
 	structuraldefaulting.PruneNonNullableNullsWithoutDefaults(o, s.structural)
+	if _, ok := o["metadata"]; embedded && !ok {
+		// The embedded-resource check requires apiVersion and kind, "but not
+		// metadata" (validateEmbeddedResource), and render always writes the
+		// child's metadata, so a schema that requires metadata at its root
+		// (every Cilium bundle does) is checked against an empty one.
+		o["metadata"] = map[string]any{}
+	}
 	ferr, unknownMeta := schemaobjectmeta.CoerceWithOptions(nil, o, s.structural, true, schemaobjectmeta.CoerceOptions{ReturnUnknownFieldPaths: true})
 	for _, p := range unknownMeta {
 		out = append(out, Violation{Path: p, Detail: "unknown field", Unknown: true})
@@ -54,20 +67,32 @@ func (s *Schema) Validate(obj map[string]any) []Violation {
 	structuraldefaulting.Default(o, s.structural)
 
 	var errs field.ErrorList
-	if meta, _, err := schemaobjectmeta.GetObjectMeta(o, false); err != nil {
-		errs = append(errs, field.Invalid(field.NewPath("metadata"), nil, err.Error()))
-	} else if meta != nil {
-		m := meta.DeepCopy()
-		if s.Namespaced && m.Namespace == "" {
-			m.Namespace = "default" // a file may leave the namespace to the applier
+	if !embedded {
+		if meta, _, err := schemaobjectmeta.GetObjectMeta(o, false); err != nil {
+			errs = append(errs, field.Invalid(field.NewPath("metadata"), nil, err.Error()))
+		} else {
+			// getObjectMeta (registry/customresource/validator.go) uses an
+			// empty ObjectMeta when metadata is missing or null, so the server
+			// reports metadata.name: Required value, which also stops CEL.
+			m := &metav1.ObjectMeta{}
+			if meta != nil {
+				m = meta.DeepCopy()
+			}
+			if s.Namespaced && m.Namespace == "" {
+				m.Namespace = "default" // a file may leave the namespace to the applier
+			}
+			if !s.Namespaced {
+				m.Namespace = ""
+			}
+			errs = append(errs, metavalidation.ValidateObjectMeta(m, s.Namespaced, metavalidation.NameIsDNSSubdomain, field.NewPath("metadata"))...)
 		}
-		if !s.Namespaced {
-			m.Namespace = ""
-		}
-		errs = append(errs, metavalidation.ValidateObjectMeta(m, s.Namespaced, metavalidation.NameIsDNSSubdomain, field.NewPath("metadata"))...)
 	}
 	errs = append(errs, apiservervalidation.ValidateCustomResource(nil, o, s.validator)...)
-	errs = append(errs, schemaobjectmeta.Validate(context.Background(), nil, o, s.structural, false)...)
+	// With embedded, isResourceRoot makes objectmeta.Validate check obj itself
+	// as an embedded resource, as the API server checks an object embedded in
+	// another (see ValidateEmbedded). Either way it checks the embedded
+	// resources inside obj.
+	errs = append(errs, schemaobjectmeta.Validate(context.Background(), nil, o, s.structural, embedded)...)
 	errs = append(errs, listtype.ValidateListSetsAndMaps(nil, s.structural, o)...)
 	if s.cel != nil { // cel is nil when the CRD has no CEL rules
 		if blocksCEL(errs) {

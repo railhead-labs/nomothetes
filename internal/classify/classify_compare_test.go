@@ -91,3 +91,41 @@ func TestDenyChangesAndSpecs(t *testing.T) {
 	}
 	expect(t, "deny moved to another specs entry", labels(t, Input{Old: spec(denyAt(0), nil), New: spec(denyAt(1), nil)}), DenyOrL7)
 }
+
+// TestSelectorChangeMovesDenyOrL7: a selector change moves the rule's deny and
+// L7 rules to other endpoints, as moving them to another specs entry does, so
+// it is DenyOrL7 whether the selector widens or narrows. A bypass approved for
+// SelectorAdds must not also skip the DenyOrL7 consent.
+func TestSelectorChangeMovesDenyOrL7(t *testing.T) {
+	sel := "matchLabels: {app: api}"
+	deny := base + "ingressDeny: [{fromEntities: [world]}]\n"
+	widened := strings.Replace(deny, sel, "matchLabels: {}", 1)
+	in := Input{Old: spec(cnp(t, deny), nil), New: spec(cnp(t, widened), nil)}
+	expect(t, "endpointSelector widened on a rule with ingressDeny", labels(t, in), DenyOrL7, SelectorAdds)
+	r, err := Classify(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Reasons[DenyOrL7] != reasonSelectorDenyOrL7 {
+		t.Errorf("DenyOrL7 reason = %q, want %q", r.Reasons[DenyOrL7], reasonSelectorDenyOrL7)
+	}
+
+	l7 := strings.Replace(base, `toPorts: [{ports: [{port: "8080", protocol: TCP}]}]`,
+		`toPorts: [{ports: [{port: "8080", protocol: TCP}], rules: {http: [{method: GET}]}}]`, 1)
+	narrowed := strings.Replace(l7, sel, "matchLabels: {app: api, tier: web}", 1)
+	expect(t, "endpointSelector narrowed on a rule with an L7 http rule",
+		labels(t, Input{Old: spec(cnp(t, l7), nil), New: spec(cnp(t, narrowed), nil)}), DenyOrL7, Narrowing)
+
+	nodeDeny := "nodeSelector: {matchLabels: {role: db}}\ningress: [{fromEntities: [cluster]}]\ningressDeny: [{fromEntities: [world]}]\n"
+	nodeChanged := strings.Replace(nodeDeny, "matchLabels: {role: db}", "matchLabels: {role: db, zone: a}", 1)
+	expect(t, "nodeSelector changed on a rule with deny",
+		labels(t, Input{Old: spec(cnp(t, nodeDeny), nil), New: spec(cnp(t, nodeChanged), nil)}), DenyOrL7, Narrowing)
+	expect(t, "nodeSelector changed back on a rule with deny",
+		labels(t, Input{Old: spec(cnp(t, nodeChanged), nil), New: spec(cnp(t, nodeDeny), nil)}), DenyOrL7, SelectorAdds)
+
+	// A rule with neither deny nor L7 rules keeps today's labels.
+	old := spec(cnp(t, base), nil)
+	expect(t, "widened, neither", labels(t, Input{Old: old, New: spec(cnp(t, strings.Replace(base, sel, "matchLabels: {}", 1)), nil)}), SelectorAdds)
+	expect(t, "narrowed, neither", labels(t, Input{Old: old, New: spec(cnp(t, strings.Replace(base, sel, "matchLabels: {app: api, tier: web}", 1)), nil)}), Narrowing)
+	expect(t, "swapped, neither", labels(t, Input{Old: old, New: spec(cnp(t, strings.Replace(base, sel, "matchLabels: {app: other}", 1)), nil)}), Narrowing, SelectorAdds)
+}

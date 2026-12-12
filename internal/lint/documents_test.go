@@ -295,3 +295,54 @@ func TestRepoRelativeResolvesSymlinks(t *testing.T) {
 		t.Errorf(`RepoRelative(%s, ".") with cwd %s = %q, %v; want ".", true`, real, link, got, ok)
 	}
 }
+
+// TestDuplicatePolicyInOneFile: kubectl applies the last of two documents for
+// one policy, but Argo CD and Flux refuse a duplicate resource, and a reviewer
+// reads the first one in the diff. Every document after the first whose kind,
+// namespace and name repeat one already seen in the same file is SPEC-001.
+func TestDuplicatePolicyInOneFile(t *testing.T) {
+	narrowed := mpYAML("api", "shop", okSpec)
+	unchanged := mpYAML("api", "shop", okSpec+"- fromEndpoints: [{matchLabels: {app: batch}}]\n")
+	other := mpYAML("web", "shop", okSpec)
+	text := narrowed + "---\n" + other + "---\n" + unchanged + "---\n" + narrowed
+	docs := manifest.Parse("p.yaml", []byte(text))
+	fs := lintText(t, "p.yaml", text, Options{})
+	var dups []findings.Finding
+	for _, f := range fs {
+		if f.Code == findings.SPEC001 {
+			dups = append(dups, f)
+		}
+	}
+	if len(dups) != 2 {
+		t.Fatalf("want SPEC-001 for documents 2 and 3: %+v", fs)
+	}
+	for i, d := range []manifest.Document{docs[2], docs[3]} {
+		f := dups[i]
+		if f.Line != d.Line || f.Observed.File != "p.yaml" || f.Observed.Kind != "ManagedPolicy" || f.Observed.Namespace != "shop" || f.Observed.Name != "api" ||
+			!strings.Contains(f.Observed.Detail, "same kind, namespace and name as document 0") {
+			t.Errorf("duplicate %d: %+v", i, f)
+		}
+	}
+	// The same policy in two files, or in another namespace, is no duplicate here.
+	two := append(manifest.Parse("a.yaml", []byte(narrowed)), manifest.Parse("b.yaml", []byte(narrowed))...)
+	if fs, err := Documents(two, Options{}); err != nil || has(fs, findings.SPEC001) {
+		t.Fatalf("two files: %v, %v", fs, err)
+	}
+	if fs := lintText(t, "p.yaml", narrowed+"---\n"+mpYAML("api", "other", okSpec), Options{}); has(fs, findings.SPEC001) {
+		t.Fatalf("another namespace: %v", fs)
+	}
+}
+
+// TestNamelessEmbeddedObject: the API server checks an embedded object with
+// the embedded-resource rules, which do not require a name, and render gives
+// the child the owner's name. A nameless embedded CNP is no SPEC-002.
+func TestNamelessEmbeddedObject(t *testing.T) {
+	for name, text := range map[string]string{
+		"namespace only": strings.Replace(mpYAML("api", "shop", okSpec), "metadata: {name: api}", "metadata: {namespace: shop}", 1),
+		"no metadata":    strings.Replace(mpYAML("api", "shop", okSpec), "    metadata: {name: api}\n", "", 1),
+	} {
+		if fs := lintText(t, "p.yaml", text, Options{}); len(fs) != 0 {
+			t.Errorf("%s: findings = %+v", name, fs)
+		}
+	}
+}

@@ -2,6 +2,7 @@ package lint
 
 import (
 	"encoding/json"
+	"fmt"
 	"path"
 	"path/filepath"
 	"slices"
@@ -29,8 +30,10 @@ var skippedDirs = []string{".nomo", ".github"}
 // through Options.Ignore; the error is for internal failures only.
 func Documents(docs []manifest.Document, opts Options) ([]findings.Finding, error) {
 	out := []findings.Finding{}
+	seen := map[string]manifest.Document{}
 	for _, d := range docs {
 		out = append(out, lintDocument(d, opts)...)
+		out = append(out, duplicateFindings(d, opts, seen)...)
 	}
 	now := opts.Now
 	if now.IsZero() {
@@ -146,15 +149,40 @@ func lintDocument(d manifest.Document, opts Options) []findings.Finding {
 	case d.Policy != nil:
 		return lintPolicy(rel, d, opts, f)
 	case d.Object != nil && isCilium(d.Object.GetAPIVersion(), d.Object.GetKind()):
-		out := schemaFindings(d.Object.GetAPIVersion(), d.Object.GetKind(), d.Object.Object, "", opts.CiliumMinor, f)
+		out := schemaFindings(d.Object.GetAPIVersion(), d.Object.GetKind(), d.Object.Object, "", false, opts.CiliumMinor, f)
 		return append(out, ciliumFindings(d.Object.Object, "", opts.CiliumMinor, f)...)
 	}
 	return nil // not a policy kind lint knows
 }
 
+// duplicateFindings reports SPEC-001 for a policy document whose identity
+// (identity(): kind, namespace and name) repeats one already seen in the same
+// file. kubectl applies only the last of them, but Argo CD and Flux refuse a
+// duplicate resource, and a reviewer reads the first one in the diff, which
+// lint would otherwise never mention. seen maps file and identity to the
+// first document.
+func duplicateFindings(d manifest.Document, opts Options, seen map[string]manifest.Document) []findings.Finding {
+	rel := relPath(d.Path, opts.RepoRoot)
+	if d.Policy == nil || skipPath(rel) {
+		return nil
+	}
+	key := d.Path + "\x00" + identity(opts.Workspace, rel, d.Policy)
+	first, ok := seen[key]
+	if !ok {
+		seen[key] = d
+		return nil
+	}
+	fd := findings.New(findings.SPEC001, findings.Observed{
+		File: rel, Kind: d.Policy.PolicyKind(), Namespace: d.Policy.GetNamespace(), Name: d.Policy.GetName(),
+		Detail: fmt.Sprintf("document %d: same kind, namespace and name as document %d at line %d; kubectl applies only the last one, and Argo CD and Flux refuse a duplicate resource", d.Index, first.Index, first.Line),
+	})
+	fd.Line = d.Line
+	return []findings.Finding{fd}
+}
+
 func lintPolicy(rel string, d manifest.Document, opts Options, f emit) []findings.Finding {
 	p := d.Policy
-	out := schemaFindings(v1alpha1.GroupVersion.String(), p.PolicyKind(), d.Object.Object, "", 0, f)
+	out := schemaFindings(v1alpha1.GroupVersion.String(), p.PolicyKind(), d.Object.Object, "", false, 0, f)
 	schemaOK := len(out) == 0
 	spec, _ := d.Object.Object["spec"].(map[string]any)
 	for _, role := range []string{"resource", "candidate"} {
@@ -167,7 +195,10 @@ func lintPolicy(rel string, d manifest.Document, opts Options, f emit) []finding
 		if !isCilium(apiVersion, kind) {
 			continue // our CRD's CEL rules already reject other kinds
 		}
-		embFs := schemaFindings(apiVersion, kind, emb, "spec."+role, opts.CiliumMinor, f)
+		// The API server checks an embedded object with the embedded-resource
+		// rules, which allow an empty name (render names the child after its
+		// owner), not with the rules of a standalone create.
+		embFs := schemaFindings(apiVersion, kind, emb, "spec."+role, true, opts.CiliumMinor, f)
 		schemaOK = schemaOK && len(embFs) == 0
 		out = append(out, embFs...)
 		out = append(out, ciliumFindings(emb, "spec."+role, opts.CiliumMinor, f)...)
@@ -215,9 +246,10 @@ func isCilium(apiVersion, kind string) bool {
 	return apiVersion == "cilium.io/v2" && (kind == "CiliumNetworkPolicy" || kind == "CiliumClusterwideNetworkPolicy")
 }
 
-// schemaFindings validates obj against its embedded bundle (SPEC-002). On
-// Cilium 1.20 and later, removed L7 rule types are left to CNP-013.
-func schemaFindings(apiVersion, kind string, obj map[string]any, prefix string, minor int, f emit) []findings.Finding {
+// schemaFindings validates obj against its embedded bundle (SPEC-002), as an
+// object embedded in a ManagedPolicy (Schema.ValidateEmbedded) when embedded
+// is true. On Cilium 1.20 and later, removed L7 rule types are left to CNP-013.
+func schemaFindings(apiVersion, kind string, obj map[string]any, prefix string, embedded bool, minor int, f emit) []findings.Finding {
 	if minor == 0 {
 		minor = bundles.NewestCiliumMinor
 	}
@@ -228,8 +260,12 @@ func schemaFindings(apiVersion, kind string, obj map[string]any, prefix string, 
 	if isCilium(apiVersion, kind) && minor >= 20 {
 		obj = withoutRemovedL7(obj)
 	}
+	validate := s.Validate
+	if embedded {
+		validate = s.ValidateEmbedded
+	}
 	var out []findings.Finding
-	for _, v := range s.Validate(obj) {
+	for _, v := range validate(obj) {
 		out = append(out, f(findings.SPEC002, join(prefix, v.Path)+v.Detail))
 	}
 	return out

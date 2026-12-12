@@ -44,11 +44,13 @@ func TestCiliumFindings(t *testing.T) {
 		{"world entity", "endpointSelector: {}\negress: [{toEntities: [world]}]\n", "CNP-005 p.spec.egress[0].toEntities"},
 		{"all entity", "endpointSelector: {}\ningress: [{fromEntities: [all]}]\n", "CNP-005 p.spec.ingress[0].fromEntities"},
 		{"cidr", "endpointSelector: {}\negress: [{toCIDRSet: [{cidr: 10.0.0.0/8}]}]\n", "CNP-005 p.spec.egress[0].toCIDRSet"},
-		{"wildcard fqdn with dns", "endpointSelector: {}\negress:\n- toFQDNs: [{matchPattern: '*.example.com'}]\n- toPorts: [{ports: [{port: '53', protocol: UDP}], rules: {dns: [{matchPattern: '*'}]}}]\n", "CNP-005 p.spec.egress[0].toFQDNs"},
+		// The DNS rule has ports but no L3 peer, so it allows DNS to every
+		// destination, world included.
+		{"wildcard fqdn with dns", "endpointSelector: {}\negress:\n- toFQDNs: [{matchPattern: '*.example.com'}]\n- toPorts: [{ports: [{port: '53', protocol: UDP}], rules: {dns: [{matchPattern: '*'}]}}]\n", "CNP-005 p.spec.egress[0].toFQDNs|CNP-005 p.spec.egress[1].toPorts"},
 		{"node selector", "nodeSelector: {matchLabels: {role: db}}\ningress: [{fromEntities: [cluster]}]\n", "CNP-006 p.spec.nodeSelector"},
 		{"null node selector", "endpointSelector: {matchLabels: {app: api}}\nnodeSelector: null\ningress: [{fromEntities: [cluster]}]\n", ""},
 		{"fqdn without dns", "endpointSelector: {}\negress: [{toFQDNs: [{matchName: api.example.com}]}]\n", "CNP-008 p.spec.egress[0].toFQDNs"},
-		{"dns rule only on ingress", "endpointSelector: {}\negress: [{toFQDNs: [{matchName: a.example}]}]\ningress:\n- toPorts: [{ports: [{port: '53', protocol: UDP}], rules: {dns: [{matchName: a.example}]}}]\n", "CNP-008 p.spec.egress[0].toFQDNs"},
+		{"dns rule only on ingress", "endpointSelector: {}\negress: [{toFQDNs: [{matchName: a.example}]}]\ningress:\n- toPorts: [{ports: [{port: '53', protocol: UDP}], rules: {dns: [{matchName: a.example}]}}]\n", "CNP-005 p.spec.ingress[0].toPorts|CNP-008 p.spec.egress[0].toFQDNs"},
 		{"clean", "endpointSelector: {}\ningress: [{fromEndpoints: [{matchLabels: {app: web}}]}]\n", ""},
 	}
 	for _, c := range cases {
@@ -112,7 +114,7 @@ func TestWithoutRemovedL7LeavesTheRestToTheSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, rules := range []string{"{}", "{kafka: []}", "{kafka: null}", "{http: [{method: GET}], kafka: []}"} {
-		obj := cnpObject(t, "endpointSelector: {}\ningress: [{toPorts: [{ports: [{port: '80', protocol: TCP}], rules: "+rules+"}]}]\n")
+		obj := cnpObject(t, "endpointSelector: {}\ningress: [{fromEndpoints: [{}], toPorts: [{ports: [{port: '80', protocol: TCP}], rules: "+rules+"}]}]\n")
 		got := withoutRemovedL7(obj)
 		if !reflect.DeepEqual(got, obj) {
 			t.Errorf("rules %s: withoutRemovedL7 changed the object: %v", rules, got)
@@ -122,6 +124,41 @@ func TestWithoutRemovedL7LeavesTheRestToTheSchema(t *testing.T) {
 		}
 		if fs := summary(ciliumFindings(obj, "", 20, record())); fs != "" {
 			t.Errorf("rules %s: ciliumFindings = %q, want nothing (the schema check reports it)", rules, fs)
+		}
+	}
+}
+
+// TestAllowRuleWithoutL3Peer: an allow rule with toPorts or icmps but no L3
+// peer field allows every identity at L3, world included (Cilium 1.18.17
+// pkg/policy/rule.go, mergeIngress and mergeEgress: "an empty slice of
+// EndpointSelector indicates that the rule allows all at L3"). A rule with no
+// field at all allows nothing and stays CNP-004. A null is absent, as the API
+// server prunes it.
+func TestAllowRuleWithoutL3Peer(t *testing.T) {
+	ports := "toPorts: [{ports: [{port: '80', protocol: TCP}]}]"
+	cases := []struct {
+		name, spec, want string
+	}{
+		{"ingress ports only", "endpointSelector: {}\ningress: [{" + ports + "}]\n", "CNP-005 p.spec.ingress[0].toPorts"},
+		{"egress ports only", "endpointSelector: {}\negress: [{" + ports + "}]\n", "CNP-005 p.spec.egress[0].toPorts"},
+		{"icmps only", "endpointSelector: {}\negress: [{icmps: [{fields: [{type: 8}]}]}]\n", "CNP-005 p.spec.egress[0].icmps"},
+		{"null peer with ports", "endpointSelector: {}\ningress: [{fromEndpoints: null, " + ports + "}]\n", "CNP-005 p.spec.ingress[0].toPorts"},
+		{"fromRequires is no peer", "endpointSelector: {}\ningress: [{fromRequires: [{matchLabels: {env: prod}}], " + ports + "}]\n", "CNP-005 p.spec.ingress[0].toPorts"},
+		{"empty toFQDNs adds no peer", "endpointSelector: {}\negress: [{toFQDNs: [], " + ports + "}]\n", "CNP-005 p.spec.egress[0].toPorts"},
+		{"empty toServices adds no peer", "endpointSelector: {}\negress: [{toServices: [], " + ports + "}]\n", "CNP-005 p.spec.egress[0].toPorts"},
+		{"all-null toFQDNs entry is no toFQDNs rule", "endpointSelector: {}\negress: [{toFQDNs: [{matchName: null, matchPattern: null}], " + ports + "}]\n", "CNP-005 p.spec.egress[0].toPorts"},
+		{"all-null toFQDNs entry needs no DNS rule", "endpointSelector: {}\negress: [{toFQDNs: [{matchName: null}]}]\n", ""},
+		{"null peer only", "endpointSelector: {}\ningress: [{fromEndpoints: null}]\n", "CNP-004 p.spec.ingress[0]"},
+		{"null fields only", "endpointSelector: {}\negress: [{toPorts: null, toFQDNs: null}]\n", "CNP-004 p.spec.egress[0]"},
+		{"empty fromEndpoints selects nothing", "endpointSelector: {}\ningress: [{fromEndpoints: [], " + ports + "}]\n", ""},
+		{"endpoint peer with ports", "endpointSelector: {}\ningress: [{fromEndpoints: [{matchLabels: {app: web}}], " + ports + "}]\n", ""},
+		{"deny rule with ports only", "endpointSelector: {}\ningress: [{fromEndpoints: [{}]}]\ningressDeny: [{" + ports + "}]\n", ""},
+		{"empty toPorts", "endpointSelector: {}\ningress: [{toPorts: []}]\n", ""},
+	}
+	for _, c := range cases {
+		got := summary(ciliumFindings(cnpObject(t, c.spec), "p", 20, record()))
+		if got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
 }

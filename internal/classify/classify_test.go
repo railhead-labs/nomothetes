@@ -212,3 +212,31 @@ func TestRoutesAndTetragon(t *testing.T) {
 	expect(t, "observe-only tetragon", labels(t, Input{New: spec(observe, nil)}))
 	expect(t, "enforcing to observe", labels(t, Input{Old: spec(enforce, nil), New: spec(observe, nil)}), TetragonEnforce)
 }
+
+// TestUnparseableResourceReason: a resource the parser cannot read is treated
+// as holding deny or L7 rules, and the reason says that it could not be
+// parsed, in the first-policy and the kind-change branch alike.
+func TestUnparseableResourceReason(t *testing.T) {
+	badCNP := raw(`{"apiVersion":"cilium.io/v2","kind":"CiliumNetworkPolicy","spec":{"endpointSelector":{},"ingress":{}}}`)
+	badCCNP := raw(`{"apiVersion":"cilium.io/v2","kind":"CiliumClusterwideNetworkPolicy","spec":{"endpointSelector":{},"ingress":{}}}`)
+	deny := base + "ingressDeny: [{fromEntities: [world]}]\n"
+	cases := []struct {
+		name   string
+		in     Input
+		reason string
+	}{
+		{"unparseable first policy", Input{New: spec(badCNP, nil)}, reasonDenyOrL7Unparseable},
+		{"kind change to an unparseable resource", Input{Old: spec(cnp(t, base), nil), New: spec(badCCNP, nil)}, reasonDenyOrL7Unparseable},
+		{"first policy with deny", Input{New: spec(cnp(t, deny), nil)}, reasonDenyOrL7First},
+	}
+	for _, c := range cases {
+		r, err := Classify(c.in)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := r.Reasons[DenyOrL7]; got != c.reason {
+			t.Errorf("%s: DenyOrL7 reason = %q, want %q", c.name, got, c.reason)
+		}
+	}
+	expect(t, "kind change to an unparseable resource", labels(t, cases[1].in), DenyOrL7, FirstPolicy, Narrowing)
+}

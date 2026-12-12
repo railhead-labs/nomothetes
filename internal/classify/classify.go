@@ -26,6 +26,10 @@ const (
 	reasonDenyOrL7      = "deny rules or L7 rules are added, changed or removed"
 )
 
+// reasonDenyOrL7Unparseable is DenyOrL7's reason when a first or kind-changed
+// resource cannot be parsed: it is labelled DenyOrL7 to be safe.
+const reasonDenyOrL7Unparseable = "the resource could not be parsed, so it is treated as holding deny rules or L7 rules"
+
 // tetragonEnforceActions are Tetragon's enforcement actions (design §3).
 var tetragonEnforceActions = []string{"sigkill", "signal", "notifyenforcer", "override", "set"}
 
@@ -103,7 +107,9 @@ func classifyResource(b *builder, oldRes, newRes *unstructured.Unstructured) {
 		b.add(FirstPolicy, reasonKindChanged)
 		b.add(Narrowing, reasonKindChanged)
 		if cilium {
-			if rules, err := parseRules(newRes); err != nil || hasDenyOrL7(rules) {
+			if rules, err := parseRules(newRes); err != nil {
+				b.add(DenyOrL7, reasonDenyOrL7Unparseable)
+			} else if hasDenyOrL7(rules) {
 				b.add(DenyOrL7, reasonDenyOrL7First)
 			}
 		}
@@ -125,7 +131,9 @@ func classifyResource(b *builder, oldRes, newRes *unstructured.Unstructured) {
 		// A first policy keeps its measured labels even when the parser cannot
 		// read it, as in the kind-change branch: Narrowing alone is consentable.
 		b.add(FirstPolicy, reasonFirst)
-		if err != nil || hasDenyOrL7(newRules) {
+		if err != nil {
+			b.add(DenyOrL7, reasonDenyOrL7Unparseable)
+		} else if hasDenyOrL7(newRules) {
 			b.add(DenyOrL7, reasonDenyOrL7First)
 		}
 	}

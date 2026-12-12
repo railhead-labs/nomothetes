@@ -17,10 +17,18 @@ const (
 	reasonWidenOnly       = "only non-L7 allow rules are appended to directions that already have rules"
 )
 
+// reasonSelectorDenyOrL7 is DenyOrL7's reason for a selector change on a rule
+// that holds deny or L7 rules.
+const reasonSelectorDenyOrL7 = "the selector of a rule that holds deny rules or L7 rules changed, so those rules move to other endpoints"
+
 // compareRules labels an update of a Cilium resource. Rules are matched by
 // position: spec first, then specs in order. Deny and L7 rules are compared
 // per rule and direction, because moving one to another rule moves it to
-// other endpoints.
+// other endpoints. For the same reason a change to the endpointSelector or
+// nodeSelector of a rule that holds deny or L7 rules, in the old or the new
+// version, is DenyOrL7 too, whether the selector widens or narrows: it moves
+// those rules to other endpoints, and a bypass approved for SelectorAdds must
+// not also skip the DenyOrL7 consent.
 func compareRules(b *builder, old, new []rule) {
 	widen, appended := true, false
 	for i := 0; i < max(len(old), len(new)); i++ {
@@ -53,6 +61,10 @@ func compareRules(b *builder, old, new []rule) {
 func compareRule(b *builder, o, n rule) (widen, appended bool) {
 	widen = compareSelector(b, o.endpointSelector, n.endpointSelector)
 	widen = compareSelector(b, o.nodeSelector, n.nodeSelector) && widen
+	if !widen && hasDenyOrL7([]rule{o, n}) {
+		// The selector changed and moves the rule's deny or L7 rules.
+		b.add(DenyOrL7, reasonSelectorDenyOrL7)
+	}
 	for i := range sides {
 		oHas := len(o.allow[i])+len(o.deny[i]) > 0
 		nHas := len(n.allow[i])+len(n.deny[i]) > 0

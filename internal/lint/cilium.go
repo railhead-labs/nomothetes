@@ -2,6 +2,7 @@ package lint
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -76,14 +77,14 @@ func ciliumFindings(obj map[string]any, prefix string, minor int, f emit) []find
 					continue // the schema check reports it
 				}
 				here := at(fmt.Sprintf("%s.%s[%d]", path, side, j))
-				if len(item) == 0 {
+				if emptyRule(item) {
 					out = append(out, f(findings.CNP004, here))
 					continue
 				}
 				if p := worldPeer(item); p != "" {
 					out = append(out, f(findings.CNP005, here+"."+p))
 				}
-				if fq, ok := item["toFQDNs"].([]any); ok && len(fq) > 0 && fqdnAt == "" {
+				if fqdnRule(item["toFQDNs"]) && fqdnAt == "" {
 					fqdnAt = here + ".toFQDNs"
 				}
 				ports, _ := item["toPorts"].([]any)
@@ -176,7 +177,8 @@ func ruleSets(obj map[string]any) []ruleSet {
 }
 
 // worldPeer returns the first peer field of an allow rule that reaches world,
-// a CIDR or a wildcard FQDN, or "".
+// a CIDR or a wildcard FQDN; "toPorts" or "icmps" for a rule with ports or
+// ICMP types and no L3 peer; or "".
 func worldPeer(item map[string]any) string {
 	for _, k := range []string{"fromEntities", "toEntities"} {
 		list, _ := item[k].([]any)
@@ -198,7 +200,89 @@ func worldPeer(item map[string]any) string {
 			return "toFQDNs"
 		}
 	}
+	// Cilium 1.18.17 pkg/policy/rule.go: for a rule without an L3 peer,
+	// mergeIngress and mergeEgress get an empty, non-nil peer list. For each
+	// toPorts or icmps entry they replace it with the wildcard endpoint
+	// selector ("an empty slice of EndpointSelector indicates that the rule
+	// allows all at L3", around lines 392 and 587), so the rule allows those
+	// ports or ICMP types from or to every identity, world included. A rule
+	// with no field at all has nothing to iterate, and the L3-only branch
+	// needs a non-empty peer list, so it merges nothing: it turns its
+	// direction on and allows nothing (CNP-004, emptyRule).
+	if !hasL3Peer(item) {
+		for _, k := range []string{"toPorts", "icmps"} {
+			if nonEmpty(item[k]) {
+				return k
+			}
+		}
+	}
 	return ""
+}
+
+// l3PeerFields are the L3 peer fields of an allow rule, as Cilium 1.18.17
+// lists them in pkg/policy/api/rule_validation.go (IngressCommonRule.sanitize,
+// EgressCommonRule.l3Members and EgressRule.l3Members). fromRequires and
+// toRequires are not among them: they only constrain other rules, and a rule
+// that has nothing else stays an L3 wildcard.
+var l3PeerFields = []string{
+	"fromEndpoints", "fromCIDR", "fromCIDRSet", "fromEntities", "fromNodes", "fromGroups",
+	"toEndpoints", "toCIDR", "toCIDRSet", "toEntities", "toServices", "toGroups", "toNodes", "toFQDNs",
+}
+
+// emptyAddsNoPeer are the L3 peer fields whose empty list adds no selector,
+// so the rule stays an L3 wildcard. Cilium treats an explicitly empty list of
+// any other peer field as selecting nothing (pkg/policy/api/ingress.go
+// GetSourceEndpointSelectorsWithRequirements, egress.go
+// getDestinationEndpointSelectorsWithRequirements).
+var emptyAddsNoPeer = []string{"fromGroups", "toGroups", "toServices", "toFQDNs"}
+
+// hasL3Peer reports whether an allow rule names an L3 peer. A null is absent:
+// the API server prunes it, so Cilium never sees it.
+func hasL3Peer(item map[string]any) bool {
+	for _, k := range l3PeerFields {
+		v := item[k]
+		switch {
+		case v == nil:
+		case k == "toFQDNs":
+			if fqdnRule(v) {
+				return true
+			}
+		case slices.Contains(emptyAddsNoPeer, k):
+			if nonEmpty(v) {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// fqdnRule reports whether a toFQDNs value holds an entry with a field that
+// is not null. The API server prunes an entry whose fields are all null to
+// {}, which the schema rejects (SPEC-002), so such an entry is no toFQDNs rule.
+func fqdnRule(v any) bool {
+	list, _ := v.([]any)
+	for _, e := range list {
+		m, _ := e.(map[string]any)
+		for _, x := range m {
+			if x != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// emptyRule reports whether an allow rule has no field once nulls are pruned,
+// as the API server prunes them: `- {}` and `- {fromEndpoints: null}` alike.
+func emptyRule(item map[string]any) bool {
+	for _, v := range item {
+		if v != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func nonEmpty(v any) bool {

@@ -476,3 +476,26 @@ func TestLayoutPrefix(t *testing.T) {
 		t.Fatal("no workspace means every path")
 	}
 }
+
+// TestChangedDuplicateDocumentIsSPEC001: the head file holds two documents for
+// ManagedPolicy shop/api, first a narrowing, then the base content unchanged.
+// kubectl applies the last one, so the change looks unchanged, but a reviewer
+// sees the narrowing in the diff. The repeat is SPEC-001 and blocks.
+func TestChangedDuplicateDocumentIsSPEC001(t *testing.T) {
+	r := newRepo(t)
+	r.write("nomothetes.yaml", repoWS)
+	baseText := resourceMP(widerSpec, "", "")
+	r.write(mpPath, baseText)
+	r.commit("enforce")
+	head := resourceMP(okSpec, "", "") + "---\n" + baseText
+	r.write(mpPath, head)
+	res := r.changed("main")
+	docs := manifest.Parse(mpPath, []byte(head))
+	f := find(res.Findings, findings.SPEC001)
+	if f.Code == "" || f.Observed.File != mpPath || f.Line != docs[1].Line || f.Observed.Namespace != "shop" || f.Observed.Name != "api" {
+		t.Fatalf("findings = %+v", res.Findings)
+	}
+	if findings.ExitCode(res.Findings, findings.FailOnBlocking) != 1 {
+		t.Fatal("a duplicate document must fail lint --changed")
+	}
+}

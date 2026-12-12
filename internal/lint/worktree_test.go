@@ -53,3 +53,27 @@ func TestReadWorkingFile(t *testing.T) {
 		t.Fatalf("symlink = %v, %v", ok, err)
 	}
 }
+
+// TestResourceHistoryLiteralPath: a path from the diff is never a glob, so
+// "a*.yaml" matches only that file, not ab.yaml. A runner that sets
+// GIT_GLOB_PATHSPECS must not break the literal pathspec either.
+func TestResourceHistoryLiteralPath(t *testing.T) {
+	r := newRepo(t)
+	r.write("a*.yaml", "one\n")
+	r.commit("star")
+	star := r.git("rev-parse", "HEAD")
+	r.write("ab.yaml", "two\n")
+	r.commit("ab")
+	r.write("a[b].yaml", "three\n")
+	r.write("a?.yaml", "four\n")
+	r.commit("brackets")
+	for _, env := range []string{"", "1"} {
+		if env != "" {
+			t.Setenv("GIT_GLOB_PATHSPECS", env)
+		}
+		got, err := resourceHistory(context.Background(), r.dir, "HEAD", "a*.yaml", 10)
+		if err != nil || !slices.Equal(got, []string{star}) {
+			t.Fatalf("GIT_GLOB_PATHSPECS=%q: history of a*.yaml = %v, %v; want only %s", env, got, err, star)
+		}
+	}
+}

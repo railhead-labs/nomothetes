@@ -56,10 +56,15 @@ func ReadBase(ctx context.Context, repoRoot, base string) (*Base, error) {
 	return b, nil
 }
 
-// git runs git in root and returns its standard output.
+// git runs git in root and returns its standard output. Every pathspec is
+// literal (--literal-pathspecs): a path from the diff, such as the one
+// resourceHistory passes to git log, matches only that file even when its
+// name holds *, ? or [. git refuses --literal-pathspecs together with any
+// other global pathspec setting, so those environment variables are cleared.
 func git(ctx context.Context, root string, stdin io.Reader, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--literal-pathspecs", "-C", root}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C",
+		"GIT_GLOB_PATHSPECS=0", "GIT_NOGLOB_PATHSPECS=0", "GIT_ICASE_PATHSPECS=0")
 	cmd.Stdin = stdin
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
