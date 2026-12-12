@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -21,6 +22,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
 
 	"github.com/nomothetes/nomothetes/api/v1alpha1"
@@ -98,6 +100,7 @@ type checkFixture struct {
 	discovery []*metav1.APIResourceList // served network-policy-api kinds
 	policies  []client.Object           // live ManagedPolicies
 	errors    map[string]error          // list errors by resource name
+	getErr    error                     // when set, every controller-runtime Get fails with it
 }
 
 func (f checkFixture) kube(t *testing.T) *Kube {
@@ -126,10 +129,18 @@ func (f checkFixture) kube(t *testing.T) *Kube {
 	}
 	cs := k8sfake.NewClientset(f.core...)
 	cs.Resources = f.discovery // what the fake discovery client serves
+	cb := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(f.policies...)
+	if f.getErr != nil {
+		cb = cb.WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+				return f.getErr
+			},
+		})
+	}
 	return &Kube{
 		Context:   "test-ctx",
 		Server:    "https://127.0.0.1:6443",
-		Client:    crfake.NewClientBuilder().WithScheme(scheme).WithObjects(f.policies...).Build(),
+		Client:    cb.Build(),
 		Clientset: cs,
 		Dynamic:   dyn,
 		Warnings:  &WarningCollector{},
@@ -228,6 +239,12 @@ func TestRunCheckCannotEvaluate(t *testing.T) {
 		detail string
 	}{
 		{"no nomothetes-info", func(f *checkFixture) { f.core = nil }, findings.EVAL004, "not found"},
+		// No Nomothetes CRDs: the REST mapper has no ManagedPolicy kind, so the
+		// live-object Get fails with NoKindMatchError, not NotFound.
+		{"Nomothetes not installed (no CRDs)", func(f *checkFixture) {
+			f.core = nil
+			f.getErr = &meta.NoKindMatchError{GroupKind: v1alpha1.GroupVersion.WithKind(v1alpha1.KindManagedPolicy).GroupKind(), SearchedVersions: []string{v1alpha1.GroupVersion.Version}}
+		}, findings.EVAL004, "not found"},
 		{"stale nomothetes-info", func(f *checkFixture) {
 			f.core = []runtime.Object{checkInfoCM(t, checkInfo(func(i *nomoinfo.Info) { i.UpdatedAt = checkNow.Add(-time.Hour) }))}
 		}, findings.EVAL004, "operator may be down"},

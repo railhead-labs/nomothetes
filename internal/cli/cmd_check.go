@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -354,7 +355,9 @@ func checkRender(ctx context.Context, k *Kube, docs []manifest.Document, live se
 // CMP renders as written; its owner uid comes from the live object. The
 // candidate's spec.log.value carries that uid and its name follows its content
 // hash, so candidate names match the operator's. An MP or CMP not yet in the
-// cluster renders with no uid, so its candidate name is provisional. A raw
+// cluster renders with no uid, so its candidate name is provisional. That
+// includes a cluster without the Nomothetes CRDs, where the Get fails with
+// NoKindMatchError: with no CRD there is no live object. A raw
 // cilium.io/v2 CNP or CCNP renders as the resource of an MP or CMP with the
 // same name. ok is false for any other document.
 func checkSource(ctx context.Context, k *Kube, d manifest.Document) (owner render.Owner, spec *v1alpha1.ManagedPolicySpec, doc checkDoc, ok bool, err error) {
@@ -373,7 +376,7 @@ func checkSource(ctx context.Context, k *Kube, d manifest.Document) (owner rende
 		livePolicy := v1alpha1.NewPolicyObject(p.PolicyKind())
 		err := k.Client.Get(ctx, client.ObjectKey{Namespace: p.GetNamespace(), Name: p.GetName()}, livePolicy)
 		switch {
-		case apierrors.IsNotFound(err):
+		case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
 			owner.UID = ""
 		case err != nil:
 			return owner, nil, doc, false, fmt.Errorf("read %s %s: %w", p.PolicyKind(), p.GetName(), err)
