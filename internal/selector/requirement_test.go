@@ -51,7 +51,7 @@ func TestParseSelectorRejects(t *testing.T) {
 		"non-string value": {"matchLabels": map[string]any{"app": int64(1)}},
 		"bad key":          {"matchLabels": map[string]any{"app name": "x"}},
 		"two sources":      {"matchLabels": map[string]any{"k8s:any:app": "x"}},
-		"bad source":       {"matchLabels": map[string]any{"k-8s:app": "x"}},
+		"bad source":       {"matchLabels": map[string]any{"k-8s:app": "x"}}, // Cilium 1.20; 1.18 and 1.19 accept it (validKey)
 		"bad value":        {"matchLabels": map[string]any{"app": "has space"}},
 		"in without values": {"matchExpressions": []any{
 			map[string]any{"key": "app", "operator": "In"}}},

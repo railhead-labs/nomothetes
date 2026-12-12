@@ -84,8 +84,18 @@ func (s endpointSelector) requirements() []requirement {
 
 var labelSourceRE = regexp.MustCompile(`^[A-Za-z0-9]+$`)
 
-// validKey applies Cilium's IsValidCiliumLabelKey: an optional alphanumeric
-// source, one ':' at most, then a Kubernetes label key.
+// validKey applies Cilium 1.20's selector key rule (IsValidCiliumLabelKey in
+// pkg/labels/validation.go): an optional alphanumeric source, one ':' at most,
+// then a Kubernetes label key. nomo applies it on every Cilium minor, but 1.18
+// and 1.19 check another form. Their EndpointSelector.Sanitize first rewrites
+// the key to "<source>.<key>" (GetExtendedKeyFrom: a leading '$' or an
+// unprefixed "reserved." means reserved, an empty source means any, anything
+// from '=' on is dropped) and checks that with IsQualifiedName. So their agent
+// accepts keys this refuses, such as "k-8s:app", "$host", "app=x" and ":app",
+// and refuses keys this accepts: a key without a '/' whose source, '.' and
+// name exceed 63 characters (a key of 60 to 63 characters with no source, or
+// "k8s:" and 60 to 63 more), and a key whose source, '.' and prefix exceed 253.
+// The plan's Known limits record this gap.
 func validKey(key string) error {
 	parts := strings.Split(key, ":")
 	labelKey := parts[0]
@@ -113,8 +123,9 @@ func validValue(key, value string) error {
 }
 
 // parseSelector reads a Kubernetes LabelSelector from unstructured data and
-// applies Cilium's validation (labels.ValidateLabelSelector). Keys without a
-// source get defaultSource. A nil or empty selector selects everything.
+// applies Cilium 1.20's validation (labels.ValidateLabelSelector) on every
+// minor; validKey says where 1.18 and 1.19 judge keys differently. Keys without
+// a source get defaultSource. A nil or empty selector selects everything.
 func parseSelector(raw map[string]any, defaultSource string) (endpointSelector, error) {
 	es := endpointSelector{matchLabels: map[string]string{}}
 	for field := range raw {
