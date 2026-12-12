@@ -117,8 +117,8 @@ func TestLoadLocal(t *testing.T) {
 	if err := os.Symlink(filepath.Join(root, ".nomo", "ignore.yaml"), filepath.Join(root, "nomothetes.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := loadLocal(root); err == nil {
-		t.Fatal("a symlinked workspace file must be refused")
+	if _, _, err := loadLocal(root); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("a symlinked workspace file must be refused, got %v", err)
 	}
 }
 
