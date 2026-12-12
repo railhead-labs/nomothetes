@@ -92,6 +92,9 @@ func (z *analysis) l7Filters(i, d int) []*allowRule {
 // elsewhere. The candidate allow and the L7 rule must overlap on port and on
 // peers (verified Cilium behaviour: for the same selector the L7 sets merge
 // with a wildcard; across selectors, overlapping identities are unfiltered).
+// Overlap is decided on the CiliumEndpoints that exist now. When either side
+// matches none of them (a CronJob, an app not deployed yet), pods that start
+// later may match both, so the entry is reported: when in doubt, report.
 func (z *analysis) l7Bypass() []L7Bypass {
 	type key struct {
 		i, d int
@@ -113,7 +116,8 @@ func (z *analysis) l7Bypass() []L7Bypass {
 					filters := z.l7Filters(i, d)
 					for _, ac := range rc.dirs[d].allows {
 						for _, ae := range filters {
-							if !z.peers(ac).overlaps(z.peers(ae)) {
+							pc, pe := z.peers(ac), z.peers(ae)
+							if !pc.overlaps(pe) && !pc.empty() && !pe.empty() {
 								continue
 							}
 							for _, pk := range bypassed(ac, ae) {

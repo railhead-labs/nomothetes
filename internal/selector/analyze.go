@@ -71,7 +71,8 @@ func finding(code findings.Code, o *unstructured.Unstructured, detail string) fi
 //   - L7Bypass lists endpoint-direction-ports where a candidate's L4-only,
 //     DNS "*" or L3-only allow overlaps the peers of an enforcing policy's L7
 //     rules on a default-deny endpoint (CNP-009). Peer overlap is computed
-//     from CiliumEndpoint identities; peers outside them always overlap.
+//     from CiliumEndpoint identities; peers outside them always overlap, and
+//     a side whose peers match no CiliumEndpoint yet counts as overlapping.
 //   - Static findings: CNP-003 (protected target), CNP-012 (a candidate while
 //     enable-non-default-deny-policies is off), CNP-008 (toFQDNs with no L7
 //     DNS rule on the endpoint), SPEC-002 (a child the agent would refuse).
