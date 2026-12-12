@@ -62,3 +62,47 @@ func TestPathsAndRepoRoot(t *testing.T) {
 		t.Fatalf("finding file must be repository-relative: %+v", fs)
 	}
 }
+
+// cmpYAML is a valid ClusterManagedPolicy whose candidate is a
+// CiliumClusterwideNetworkPolicy with the given spec YAML, indented as in
+// mpYAML.
+func cmpYAML(name, candidateSpec string) string {
+	return `apiVersion: policy.nomothetes.io/v1alpha1
+kind: ClusterManagedPolicy
+metadata:
+  name: ` + name + `
+spec:
+  candidate:
+    apiVersion: cilium.io/v2
+    kind: CiliumClusterwideNetworkPolicy
+    metadata: {name: ` + name + `}
+    spec:
+` + indent(candidateSpec, "      ")
+}
+
+func TestLayoutClusterManagedPolicy(t *testing.T) {
+	ws, err := workspace.Parse([]byte(layoutWS))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := cmpYAML("deny-world", okSpec)
+	if fs := lintText(t, "p.yaml", text, Options{}); len(fs) != 0 {
+		t.Fatalf("the fixture must be valid without a workspace: %v", fs)
+	}
+	opts := Options{Workspace: ws}
+	good := "nomothetes/dev-us/" + workspace.ClusterScopeDir + "/ciliumclusterwidenetworkpolicy-deny-world.yaml"
+	if fs := lintText(t, good, text, opts); len(fs) != 0 {
+		t.Fatalf("a ClusterManagedPolicy under %s: %v", workspace.ClusterScopeDir, fs)
+	}
+	cases := map[string]string{
+		"nomothetes/dev-us/shop/ciliumclusterwidenetworkpolicy-deny-world.yaml":    "a ClusterManagedPolicy must be under " + workspace.ClusterScopeDir,
+		"nomothetes/dev-us/_cluster/ciliumclusterwidenetworkpolicy-allow-dns.yaml": `metadata.name "deny-world" does not match the path name "allow-dns"`,
+		"nomothetes/dev-us/_cluster/ciliumnetworkpolicy-deny-world.yaml":           `kind "CiliumClusterwideNetworkPolicy" does not match the path kind "ciliumnetworkpolicy"`,
+	}
+	for p, want := range cases {
+		f := find(lintText(t, p, text, opts), findings.LAYOUT001)
+		if !strings.Contains(f.Observed.Detail, want) {
+			t.Errorf("%s: LAYOUT-001 = %+v, want %q", p, f, want)
+		}
+	}
+}

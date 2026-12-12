@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -120,9 +121,10 @@ func TestGitHubFromEnv(t *testing.T) {
 }
 
 func TestGitHubTeamDotSegmentsRefused(t *testing.T) {
-	requests := 0
+	// The handler runs on the server's goroutine and the test reads the count.
+	var requests atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
+		requests.Add(1)
 		fmt.Fprint(w, `[{"login":"anyone"}]`)
 	}))
 	defer srv.Close()
@@ -132,8 +134,8 @@ func TestGitHubTeamDotSegmentsRefused(t *testing.T) {
 			t.Errorf("TeamMembers(%q, %q) = %v; a dot segment must be refused, /orgs/org/teams/../members is /orgs/org/members", ot[0], ot[1], m)
 		}
 	}
-	if requests != 0 {
-		t.Errorf("%d requests sent for refused teams", requests)
+	if n := requests.Load(); n != 0 {
+		t.Errorf("%d requests sent for refused teams", n)
 	}
 	if m, err := g.TeamMembers(context.Background(), "org", "..platform"); err != nil || len(m) != 1 {
 		t.Errorf("a slug that only starts with dots is not a path segment: %v, %v", m, err)

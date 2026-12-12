@@ -63,3 +63,56 @@ func TestForEveryKindAndMinor(t *testing.T) {
 		t.Fatal("minor 17 must fail")
 	}
 }
+
+// TestEveryCiliumReleaseHasItsFiles checks that each release in
+// ciliumVersions, and each minor in CiliumMinors, has both CRD files listed
+// in ciliumFiles, so For never reaches a file the checksum test skipped.
+func TestEveryCiliumReleaseHasItsFiles(t *testing.T) {
+	listed := map[string]bool{}
+	for _, f := range ciliumFiles {
+		listed[f.Path] = true
+	}
+	for minor, v := range ciliumVersions {
+		for _, name := range []string{"ciliumnetworkpolicies.yaml", "ciliumclusterwidenetworkpolicies.yaml"} {
+			if p := "crds/cilium/v" + v + "/" + name; !listed[p] {
+				t.Errorf("minor %d (Cilium %s): %s is not in ciliumFiles", minor, v, p)
+			}
+		}
+	}
+	if len(ciliumVersions) != len(CiliumMinors) {
+		t.Errorf("ciliumVersions has %d releases, CiliumMinors %d minors", len(ciliumVersions), len(CiliumMinors))
+	}
+	for _, m := range CiliumMinors {
+		if _, ok := CiliumVersion(m); !ok {
+			t.Errorf("minor %d is in CiliumMinors but has no release in ciliumVersions", m)
+		}
+	}
+}
+
+func TestNewestCiliumMinorIsTheLastMinor(t *testing.T) {
+	if len(CiliumMinors) == 0 || NewestCiliumMinor != CiliumMinors[len(CiliumMinors)-1] {
+		t.Fatalf("NewestCiliumMinor = %d, want the last of CiliumMinors %v", NewestCiliumMinor, CiliumMinors)
+	}
+}
+
+func TestSchemaScope(t *testing.T) {
+	for _, c := range []struct {
+		apiVersion, kind string
+		namespaced       bool
+	}{
+		{"cilium.io/v2", "CiliumNetworkPolicy", true},
+		{"cilium.io/v2", "CiliumClusterwideNetworkPolicy", false},
+		{"policy.nomothetes.io/v1alpha1", "ManagedPolicy", true},
+		{"policy.nomothetes.io/v1alpha1", "ClusterManagedPolicy", false},
+	} {
+		for _, m := range CiliumMinors {
+			s, err := For(c.apiVersion, c.kind, m)
+			if err != nil {
+				t.Fatalf("For(%s, %d): %v", c.kind, m, err)
+			}
+			if s.Namespaced != c.namespaced {
+				t.Errorf("%s (minor %d): Namespaced = %v, want %v", c.kind, m, s.Namespaced, c.namespaced)
+			}
+		}
+	}
+}

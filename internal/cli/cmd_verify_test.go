@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -358,6 +360,84 @@ func TestVerifyUntrustedTextOnlyUnderObserved(t *testing.T) {
 		}
 		if !strings.Contains(out, "evil") || strings.Contains(string(rest), "evil") {
 			t.Errorf("%s: the untrusted text must appear, and only under observed:\n%s", name, out)
+		}
+	}
+}
+
+// fakeGitHubAPI serves pull request 7 of org/gitops over TLS, with head and
+// one review per login in approvals (APPROVED on head), and points the
+// default HTTP transport, which verify's GitHub client uses, at its
+// certificate for the rest of the test. It returns the Actions environment.
+func fakeGitHubAPI(t *testing.T, head string, approvals ...string) map[string]string {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/org/gitops/pulls/7":
+			fmt.Fprint(w, `{"user":{"login":"alice"},"head":{"sha":"`+head+`"}}`)
+		case "/repos/org/gitops/pulls/7/reviews":
+			reviews := []map[string]any{}
+			for _, login := range approvals {
+				reviews = append(reviews, map[string]any{"user": map[string]any{"login": login}, "state": "APPROVED", "commit_id": head})
+			}
+			_ = json.NewEncoder(w).Encode(reviews)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	old := http.DefaultTransport
+	http.DefaultTransport = srv.Client().Transport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	event := filepath.Join(t.TempDir(), "event.json")
+	if err := os.WriteFile(event, []byte(`{"pull_request":{"number":7,"head":{"sha":"`+head+`"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{"GITHUB_EVENT_PATH": event, "GITHUB_REPOSITORY": "org/gitops", "GITHUB_API_URL": srv.URL, "GITHUB_TOKEN": "t"}
+}
+
+// TestVerifyEnvironmentErrorWithoutBlockingFinding covers the branch where
+// res.Errors is not empty and the findings do not block: the cluster is
+// unreachable, so the promotion record cannot be checked, but carol's
+// approved bypass clears CLS-001. The run exits 4 with complete false. When
+// no approval counts, CLS-001 blocks: exit 1, still with complete false.
+func TestVerifyEnvironmentErrorWithoutBlockingFinding(t *testing.T) {
+	head := strings.Repeat("1", 40)
+	var ann map[string]string
+	if err := json.Unmarshal([]byte(recordFor(t)), &ann); err != nil {
+		t.Fatal(err)
+	}
+	ann[v1alpha1.AnnotationAccepted] = "INC-42"
+	b, err := json.Marshal(ann)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		approvals []string
+		code      int
+		approved  bool
+	}{
+		"bypass approved, no blocking finding": {[]string{"carol"}, exitcode.Environment, true},
+		"no approval, CLS-001 blocks":          {[]string{"mallory"}, exitcode.Blocking, false},
+	} {
+		withEnv(t, fakeGitHubAPI(t, head, c.approvals...))
+		code, out := executeWithKube(func(string) (*Kube, error) {
+			return nil, errors.New("no route to the cluster")
+		}, "verify", "--changed", "main", "--repo-root", cliRepo(t, string(b)), "-o", "json")
+		env := decodeVerify(t, out)
+		if code != c.code || env.ExitCode != c.code || env.Complete {
+			t.Errorf("%s: code=%d exitCode=%d complete=%v, want %d and complete false\n%s", name, code, env.ExitCode, env.Complete, c.code, out)
+		}
+		if len(env.Observed.ServerMessages) != 1 || !strings.Contains(env.Observed.ServerMessages[0], "no route to the cluster") {
+			t.Errorf("%s: the environment error must be reported: %q", name, env.Observed.ServerMessages)
+		}
+		found, approved := false, false
+		for _, f := range env.Findings {
+			if f.Code == "CLS-001" {
+				found, approved = true, strings.Contains(f.Observed.Detail, "approved by carol")
+			}
+		}
+		if !found || approved != c.approved {
+			t.Errorf("%s: CLS-001 found=%v approved by carol=%v, want approved=%v\n%s", name, found, approved, c.approved, out)
 		}
 	}
 }

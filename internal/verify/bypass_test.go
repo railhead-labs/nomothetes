@@ -15,18 +15,24 @@ import (
 const head = "1111111111111111111111111111111111111111"
 
 type fakeReviews struct {
-	pr      PullRequest
-	reviews []Review
-	teams   map[string][]string
-	err     error
-	calls   int
+	pr         PullRequest
+	reviews    []Review
+	teams      map[string][]string
+	err        error // returned by PullRequest and Reviews
+	reviewsErr error // returned by Reviews only, with reviews, when set
+	calls      int
 }
 
 func (f *fakeReviews) PullRequest(context.Context) (PullRequest, error) {
 	f.calls++
 	return f.pr, f.err
 }
-func (f *fakeReviews) Reviews(context.Context) ([]Review, error) { return f.reviews, f.err }
+func (f *fakeReviews) Reviews(context.Context) ([]Review, error) {
+	if f.reviewsErr != nil {
+		return f.reviews, f.reviewsErr
+	}
+	return f.reviews, f.err
+}
 func (f *fakeReviews) TeamMembers(_ context.Context, org, team string) ([]string, error) {
 	m, ok := f.teams[org+"/"+team]
 	if !ok {
@@ -60,11 +66,73 @@ func TestBypassApprovals(t *testing.T) {
 		{"not an approver", []Review{{"mallory", "APPROVED", head}}, "", false, "no approving review"},
 	}
 	for _, c := range cases {
-		b := &bypass{approvers: []string{"carol", "@org/platform"}, reviews: &fakeReviews{pr: pr, reviews: c.reviews, teams: map[string][]string{"org/platform": {"bob"}}}}
+		// alice, the author, is in the approving team: "author cannot approve" tests the exclusion.
+		b := &bypass{approvers: []string{"carol", "@org/platform"}, reviews: &fakeReviews{pr: pr, reviews: c.reviews, teams: map[string][]string{"org/platform": {"bob", "alice"}}}}
 		ok, why := b.check(context.Background(), acceptedPolicy("INC-42"), c.by)
 		if ok != c.want || !strings.Contains(why, c.detail) {
 			t.Errorf("%s: check = %v, %q", c.name, ok, why)
 		}
+	}
+}
+
+// TestBypassAuthorCannotApprove makes the author a listed approver, directly
+// and through a team, with logins in mixed case: the author's approval is
+// still refused, and another approver's still counts.
+func TestBypassAuthorCannotApprove(t *testing.T) {
+	pr := PullRequest{Number: 7, Author: "Alice", HeadSHA: head}
+	teams := map[string][]string{"org/platform": {"ALICE", "Bob"}}
+	for name, approvers := range map[string][]string{
+		"direct":       {"alice", "carol"},
+		"through team": {"@Org/Platform", "carol"},
+	} {
+		b := &bypass{approvers: approvers, reviews: &fakeReviews{pr: pr, reviews: []Review{{"aLiCe", "APPROVED", head}}, teams: teams}}
+		if ok, why := b.check(context.Background(), acceptedPolicy("INC-42"), ""); ok || !strings.Contains(why, "no approving review") {
+			t.Errorf("%s: the author is an approver but wrote the pull request: check = %v, %q", name, ok, why)
+		}
+		b = &bypass{approvers: approvers, reviews: &fakeReviews{pr: pr, reviews: []Review{{"aLiCe", "APPROVED", head}, {"CAROL", "APPROVED", head}}, teams: teams}}
+		if ok, why := b.check(context.Background(), acceptedPolicy("INC-42"), ""); !ok || !strings.Contains(why, "approved by carol") {
+			t.Errorf("%s: another approver's approval must still count: check = %v, %q", name, ok, why)
+		}
+	}
+}
+
+// TestBypassMixedCaseLogins checks that approver entries, team members and
+// review logins are compared case-insensitively: GitHub logins are.
+func TestBypassMixedCaseLogins(t *testing.T) {
+	pr := PullRequest{Number: 7, Author: "alice", HeadSHA: head}
+	cases := []struct {
+		name      string
+		approvers []string
+		teams     map[string][]string
+		review    string
+		detail    string
+	}{
+		{"user entry", []string{"CaRoL"}, nil, "cAROL", "approved by carol"},
+		{"team member", []string{"@Org/Platform"}, map[string][]string{"org/platform": {"BoB"}}, "bOb", "approved by bob (team org/platform)"},
+	}
+	for _, c := range cases {
+		b := &bypass{approvers: c.approvers, reviews: &fakeReviews{pr: pr, reviews: []Review{{c.review, "APPROVED", head}}, teams: c.teams}}
+		if ok, why := b.check(context.Background(), acceptedPolicy("INC-42"), ""); !ok || !strings.Contains(why, c.detail) {
+			t.Errorf("%s: check = %v, %q; want %q", c.name, ok, why, c.detail)
+		}
+	}
+}
+
+// TestBypassReviewsErrorAfterPullRequest covers PullRequest succeeding and
+// Reviews failing: the bypass cannot be checked, even though an approval
+// came back with the error, and the error is read and recorded once.
+func TestBypassReviewsErrorAfterPullRequest(t *testing.T) {
+	ctx := context.Background()
+	rv := &fakeReviews{pr: PullRequest{Number: 7, Author: "alice", HeadSHA: head},
+		reviews: []Review{{"carol", "APPROVED", head}}, reviewsErr: errors.New("HTTP 502")}
+	b := &bypass{approvers: []string{"carol"}, reviews: rv}
+	for i := 0; i < 2; i++ {
+		if ok, why := b.check(ctx, acceptedPolicy("INC-42"), ""); ok || !strings.Contains(why, "pull-request reviews could not be read") {
+			t.Fatalf("check %d = %v, %q", i, ok, why)
+		}
+	}
+	if rv.calls != 1 || len(b.errors) != 1 || !strings.Contains(b.errors[0], "HTTP 502") {
+		t.Fatalf("the reviews error must be read once and recorded once: calls=%d errors=%v", rv.calls, b.errors)
 	}
 }
 

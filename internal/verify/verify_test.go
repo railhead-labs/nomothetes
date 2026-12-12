@@ -99,7 +99,7 @@ func promotionRepo(t *testing.T, annotations map[string]string) string {
 	dir := t.TempDir()
 	run := func(args ...string) {
 		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		cmd.Env = gitEnv()
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
@@ -120,6 +120,23 @@ func promotionRepo(t *testing.T, annotations map[string]string) string {
 	run("commit", "-q", "-m", "candidate")
 	write(mpPath, mp(true, false, annotations))
 	return dir
+}
+
+// gitEnv is the environment for a test's own git commands: no global or
+// system configuration, and none of the variables that point git at another
+// repository, work tree, index or object store. Those override -C, so a test
+// run from a Git hook, which exports GIT_DIR and GIT_INDEX_FILE, would
+// otherwise write to the outer repository.
+func gitEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		switch name, _, _ := strings.Cut(kv, "="); name {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
 }
 
 type fakeCluster struct {
@@ -230,9 +247,14 @@ func TestRecordClusterMustMatchItsDirectory(t *testing.T) {
 
 func TestContextReachingAnotherClusterIsAnEnvironmentError(t *testing.T) {
 	ann := map[string]string{v1alpha1.AnnotationPromotion: record(t, "uid-prod")}
-	res := run(t, promotionRepo(t, ann), &fakeCluster{uid: "uid-other"}, nil, nil)
+	// The wrong cluster even holds a policy the record would match.
+	cl := &fakeCluster{uid: "uid-other", policy: livePolicy(t, v1alpha1.FieldManagerOperator, 4)}
+	res := run(t, promotionRepo(t, ann), cl, nil, nil)
 	if len(res.Errors) != 1 || !strings.Contains(res.Errors[0], `context "prod-eu" reaches a cluster`) {
 		t.Fatalf("errors = %v", res.Errors)
+	}
+	if cl.reads != 0 || res.ClusterRead {
+		t.Fatalf("the wrong cluster's policy must never be read: GetPolicy calls = %d, ClusterRead = %v", cl.reads, res.ClusterRead)
 	}
 }
 
@@ -268,7 +290,7 @@ func TestTrustedRecordStillNeedsEvidenceInM0(t *testing.T) {
 		t.Fatalf("finding = %+v", f)
 	}
 	if gotGates.MinObserve.Duration != workspace.BuiltinProdMinObserve {
-		t.Fatalf("prod gates must come from BASE: %+v", gotGates)
+		t.Fatalf("the evidence function must get the gates of the cluster's class, prod: %+v", gotGates)
 	}
 }
 
@@ -277,6 +299,13 @@ func TestOnlyGateCodesAreReported(t *testing.T) {
 	// A deny-all candidate raises CNP-004 (info) in lint; verify does not report it.
 	if err := os.WriteFile(filepath.Join(dir, mpPath), []byte(strings.Replace(mp(false, true, nil), "- fromEndpoints: [{matchLabels: {app: web}}]", "- {}", 1)), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	cr, err := lint.Changed(context.Background(), lint.ChangedOptions{Options: lint.Options{RepoRoot: dir}, Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(cr.Findings, func(f findings.Finding) bool { return f.Code == findings.CNP004 }) {
+		t.Fatalf("precondition: lint.Changed must report CNP-004 for this input: %+v", cr.Findings)
 	}
 	for _, f := range run(t, dir, nil, nil, nil).Findings {
 		if f.Code == findings.CNP004 {
@@ -304,7 +333,7 @@ func specHash(t *testing.T, text string) string {
 func commitAll(t *testing.T, dir, msg string) {
 	t.Helper()
 	cmd := exec.Command("git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-am", msg)
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+	cmd.Env = gitEnv()
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git commit: %v\n%s", err, out)
 	}

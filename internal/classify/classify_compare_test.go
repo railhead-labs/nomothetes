@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/nomothetes/nomothetes/api/v1alpha1"
 )
 
 func TestDescriptionAndLogAreIgnored(t *testing.T) {
@@ -128,4 +130,119 @@ func TestSelectorChangeMovesDenyOrL7(t *testing.T) {
 	expect(t, "widened, neither", labels(t, Input{Old: old, New: spec(cnp(t, strings.Replace(base, sel, "matchLabels: {}", 1)), nil)}), SelectorAdds)
 	expect(t, "narrowed, neither", labels(t, Input{Old: old, New: spec(cnp(t, strings.Replace(base, sel, "matchLabels: {app: api, tier: web}", 1)), nil)}), Narrowing)
 	expect(t, "swapped, neither", labels(t, Input{Old: old, New: spec(cnp(t, strings.Replace(base, sel, "matchLabels: {app: other}", 1)), nil)}), Narrowing, SelectorAdds)
+}
+
+// TestWidenOnlyIsMultisetContainment: "appended" means every old allow rule
+// is still present, whatever the order (multiset containment), so a reorder
+// with a new rule, or a rule inserted at the front, is still WidenOnly. A
+// reorder alone changes nothing that enforces.
+func TestWidenOnlyIsMultisetContainment(t *testing.T) {
+	ruleA := "- fromEndpoints: [{matchLabels: {app: web}}]\n  toPorts: [{ports: [{port: \"8080\", protocol: TCP}]}]\n"
+	ruleB := "- fromEndpoints: [{matchLabels: {app: batch}}]\n  toPorts: [{ports: [{port: \"9090\", protocol: TCP}]}]\n"
+	ruleC := "- fromEndpoints: [{matchLabels: {app: cron}}]\n"
+	ingress := func(rules ...string) *v1alpha1.ManagedPolicySpec {
+		return spec(cnp(t, "endpointSelector: {matchLabels: {app: api}}\ningress:\n"+strings.Join(rules, "")), nil)
+	}
+	old := ingress(ruleA, ruleB)
+	expect(t, "reordered, nothing added", labels(t, Input{Old: old, New: ingress(ruleB, ruleA)}))
+	expect(t, "reordered and appended", labels(t, Input{Old: old, New: ingress(ruleB, ruleA, ruleC)}), WidenOnly)
+	expect(t, "inserted at the front", labels(t, Input{Old: old, New: ingress(ruleC, ruleA, ruleB)}), WidenOnly)
+	expect(t, "inserted in the middle", labels(t, Input{Old: old, New: ingress(ruleA, ruleC, ruleB)}), WidenOnly)
+	expect(t, "one replaced", labels(t, Input{Old: old, New: ingress(ruleC, ruleA)}), Narrowing)
+}
+
+// TestToRequiresIsTreatedLikeFromRequires: toRequires on egress restricts
+// other rules of the same endpoints as fromRequires does on ingress, so an
+// allow rule that carries either is Narrowing when it is appended, changed
+// or removed, for the same reason.
+func TestToRequiresIsTreatedLikeFromRequires(t *testing.T) {
+	for _, c := range []struct {
+		field, plain, restricted string
+	}{
+		{"fromRequires",
+			"endpointSelector: {matchLabels: {app: api}}\ningress:\n- fromEndpoints: [{matchLabels: {app: web}}]\n",
+			"- fromEndpoints: [{matchLabels: {app: batch}}]\n  fromRequires: [{matchLabels: {env: prod}}]\n"},
+		{"toRequires",
+			"endpointSelector: {matchLabels: {app: api}}\negress:\n- toEndpoints: [{matchLabels: {app: db}}]\n",
+			"- toEndpoints: [{matchLabels: {app: cache}}]\n  toRequires: [{matchLabels: {env: prod}}]\n"},
+	} {
+		with := c.plain + c.restricted
+		changed := strings.Replace(with, "env: prod", "env: staging", 1)
+		for name, pair := range map[string][2]string{
+			"appended": {c.plain, with},
+			"changed":  {with, changed},
+			"removed":  {with, c.plain},
+		} {
+			in := Input{Old: spec(cnp(t, pair[0]), nil), New: spec(cnp(t, pair[1]), nil)}
+			expect(t, c.field+" rule "+name, labels(t, in), Narrowing)
+			r, err := Classify(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Reasons[Narrowing] != reasonRestrictive {
+				t.Errorf("%s rule %s: Narrowing reason = %q, want %q", c.field, name, r.Reasons[Narrowing], reasonRestrictive)
+			}
+		}
+	}
+}
+
+func TestEgressOnlyWidenOnly(t *testing.T) {
+	ruleA := "- toEndpoints: [{matchLabels: {app: db}}]\n  toPorts: [{ports: [{port: \"5432\", protocol: TCP}]}]\n"
+	ruleB := "- toEndpoints: [{matchLabels: {app: cache}}]\n  toPorts: [{ports: [{port: \"6379\", protocol: TCP}]}]\n"
+	egress := func(rules ...string) *v1alpha1.ManagedPolicySpec {
+		return spec(cnp(t, "endpointSelector: {matchLabels: {app: api}}\negress:\n"+strings.Join(rules, "")), nil)
+	}
+	expect(t, "egress allow appended", labels(t, Input{Old: egress(ruleA), New: egress(ruleA, ruleB)}), WidenOnly)
+	expect(t, "egress allow inserted at the front", labels(t, Input{Old: egress(ruleA), New: egress(ruleB, ruleA)}), WidenOnly)
+	expect(t, "egress allow changed", labels(t, Input{Old: egress(ruleA), New: egress(ruleB)}), Narrowing)
+}
+
+// TestDefaultDenyFlips: turning a direction's default-deny off is Narrowing,
+// turning it on is SelectorAdds (its endpoints flip to default-deny), on
+// either direction. An explicit true is the default and changes nothing.
+func TestDefaultDenyFlips(t *testing.T) {
+	both := base + "egress: [{toEndpoints: [{matchLabels: {app: db}}]}]\n"
+	for _, side := range []string{"ingress", "egress"} {
+		off := both + "enableDefaultDeny: {" + side + ": false}\n"
+		on := both + "enableDefaultDeny: {" + side + ": true}\n"
+		for _, c := range []struct {
+			name     string
+			old, new string
+			want     Label
+			reason   string
+		}{
+			{side + " default-deny turned off", both, off, Narrowing, reasonSideLost},
+			{side + " default-deny turned on", off, both, SelectorAdds, reasonSideGained},
+			{side + " default-deny turned on explicitly", off, on, SelectorAdds, reasonSideGained},
+		} {
+			in := Input{Old: spec(cnp(t, c.old), nil), New: spec(cnp(t, c.new), nil)}
+			expect(t, c.name, labels(t, in), c.want)
+			r, err := Classify(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Reasons[c.want] != c.reason {
+				t.Errorf("%s: %s reason = %q, want %q", c.name, c.want, r.Reasons[c.want], c.reason)
+			}
+		}
+		expect(t, side+" default-deny true is the default", labels(t, Input{Old: spec(cnp(t, both), nil), New: spec(cnp(t, on), nil)}))
+	}
+}
+
+// TestNodeSelectorChanges covers a nodeSelector change on a rule with
+// neither deny nor L7 rules (TestSelectorChangeMovesDenyOrL7 covers those):
+// it is labelled as an endpointSelector change is.
+func TestNodeSelectorChanges(t *testing.T) {
+	ccnp := func(specYAML string) *v1alpha1.ManagedPolicySpec {
+		r := cnp(t, specYAML)
+		r.Raw = []byte(strings.Replace(string(r.Raw), `"CiliumNetworkPolicy"`, `"CiliumClusterwideNetworkPolicy"`, 1))
+		return spec(r, nil)
+	}
+	sel := "matchLabels: {role: db}"
+	node := "nodeSelector: {" + sel + "}\ningress: [{fromEntities: [cluster]}]\n"
+	old := ccnp(node)
+	expect(t, "nodeSelector narrower", labels(t, Input{Old: old, New: ccnp(strings.Replace(node, sel, "matchLabels: {role: db, zone: a}", 1))}), Narrowing)
+	expect(t, "nodeSelector broader", labels(t, Input{Old: old, New: ccnp(strings.Replace(node, sel, "matchLabels: {}", 1))}), SelectorAdds)
+	expect(t, "nodeSelector swapped", labels(t, Input{Old: old, New: ccnp(strings.Replace(node, sel, "matchLabels: {role: web}", 1))}), Narrowing, SelectorAdds)
+	expect(t, "nodeSelector in another form", labels(t, Input{Old: old, New: ccnp(strings.Replace(node, sel, "matchExpressions: [{key: role, operator: In, values: [db]}]", 1))}))
 }

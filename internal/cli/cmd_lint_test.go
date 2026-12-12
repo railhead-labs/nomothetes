@@ -39,7 +39,7 @@ func cliRepo(t *testing.T, annotations string) string {
 	dir := t.TempDir()
 	git := func(args ...string) {
 		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		cmd.Env = gitEnv()
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
@@ -60,6 +60,23 @@ func cliRepo(t *testing.T, annotations string) string {
 	git("commit", "-q", "-m", "candidate")
 	write(cliMPPath, cliMP("resource", annotations))
 	return dir
+}
+
+// gitEnv is the environment for a test's own git commands: no global or
+// system configuration, and none of the variables that point git at another
+// repository, work tree, index or object store. Those override -C, so a test
+// run from a Git hook, which exports GIT_DIR and GIT_INDEX_FILE, would
+// otherwise write to the outer repository.
+func gitEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		switch name, _, _ := strings.Cut(kv, "="); name {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
 }
 
 type lintEnvelope struct {

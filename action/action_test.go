@@ -4,6 +4,7 @@ package action_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -138,6 +139,16 @@ func TestRunBuildsTheCommandLine(t *testing.T) {
 	} {
 		if out, err := bash(t, append(env, "NOMO_BIN="+fake), "./run.sh"); err == nil {
 			t.Errorf("env %v: want a failure, got:\n%s", env, out)
+		}
+	}
+	// "-x" and "--x" pass the character check; only the leading-dash rule
+	// keeps them from reaching nomo as an option.
+	for _, base := range []string{"-x", "--x"} {
+		out, err := bash(t, []string{"NOMO_COMMAND=lint", "NOMO_BASE=" + base, "NOMO_BIN=" + fake}, "./run.sh")
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || strings.Contains(out, "args=") ||
+			!strings.Contains(out, "base may hold only letters, digits, '.', '_', '/' and '-'") {
+			t.Errorf("base %q: want exit 2 from the leading-dash rule before nomo runs, got %v:\n%s", base, err, out)
 		}
 	}
 }

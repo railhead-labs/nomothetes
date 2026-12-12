@@ -148,8 +148,9 @@ consent clears VER-001.
 |---|---|
 | 0 | pass |
 | 1 | a blocking finding (for example CLS-001: measured evidence missing, or CLS-002 without a bound consent) |
+| 2 | usage: `command` is not `lint` or `verify`, `base` is empty and the run is not for a pull request, or `base` holds a character other than letters, digits, `.`, `_`, `/` and `-` or starts with `-`. `nomo` also exits 2 for a `cilium-minor` other than 18, 19 or 20, or a `--changed` value that starts with `-` |
 | 3 | inconclusive (VER-001: the live status is not written by the operator for this generation). No consent clears it; run `verify` again once the operator has reconciled the policy |
-| 4 | environment: a missing token or unreadable event file, a Git problem, or a cluster or GitHub API problem when no blocking finding already fails the run. An unreachable cluster or unreadable reviews usually leave CLS-001 unapproved, so such a run exits 1 and lists the problem |
+| 4 | environment: a missing token, an event file that cannot be read or has no head commit SHA, a Git problem, or a cluster or GitHub API problem when no blocking finding already fails the run (exit 4 then replaces 0 or 3). An unreachable cluster or unreadable reviews usually leave CLS-001 unapproved, so such a run exits 1 and lists the problem |
 
 `verify` honours `--fail-on`, but leave it at the default: warnings include
 REV-001 (removal or revert), and rollbacks must never be blocked.
