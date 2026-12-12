@@ -149,6 +149,7 @@ func Analyze(in AnalyzeInput) (*Analysis, error) {
 	out.Findings = append(out.Findings, z.wideningFindings(out.Widening)...)
 	out.L7Bypass = z.l7Bypass()
 	out.Findings = append(out.Findings, z.bypassFindings(out.L7Bypass)...)
+	out.Findings = append(out.Findings, z.fqdnFindings(changes)...)
 	return out, nil
 }
 
