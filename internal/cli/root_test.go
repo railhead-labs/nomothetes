@@ -61,7 +61,7 @@ func TestBadOutputFlagIsUsage(t *testing.T) {
 }
 
 func TestStubCommandsExitWithEnvironment(t *testing.T) {
-	for _, cmd := range []string{"lint", "verify", "check", "plan", "apply", "gitops", "status", "doctor",
+	for _, cmd := range []string{"verify", "check", "plan", "apply", "gitops", "status", "doctor",
 		"explain", "wrap", "rollback", "diff", "uninstall", "init", "hook", "sanitize"} {
 		code, out, _ := execute(cmd, "--any-flag", "-o", "json")
 		if code != exitcode.Environment {
