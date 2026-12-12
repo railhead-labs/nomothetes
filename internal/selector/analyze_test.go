@@ -322,6 +322,34 @@ func TestAnalyzeDNSDeny(t *testing.T) {
 	}
 }
 
+// With endpoints listed but none labelled kube-dns, every allow on DNS
+// reaches the outside target, which then stands for the resolver wherever it
+// is, an endpoint included. A deny on DNS that selects any peer removes it.
+func TestAnalyzeDNSDenyWithoutKubeDNSEndpoint(t *testing.T) {
+	allowDB := `{toEndpoints: [{matchLabels: {app: db}}], toPorts: [{ports: [{port: "53", protocol: UDP}]}]}`
+	cases := []struct {
+		name   string
+		spec   string
+		cnp002 bool
+	}{
+		{"allow to db on UDP 53", `{endpointSelector: {matchLabels: {app: api}}, egress: [` + allowDB + `]}`, false},
+		{"deny to the allowed endpoints", `{endpointSelector: {matchLabels: {app: api}}, egress: [` + allowDB + `], egressDeny: [{toEndpoints: [{matchLabels: {app: db}}]}]}`, true},
+		{"deny to every endpoint in the namespace", `{endpointSelector: {matchLabels: {app: api}}, egress: [` + allowDB + `], egressDeny: [{toEndpoints: [{}]}]}`, true},
+		{"deny to another endpoint", `{endpointSelector: {matchLabels: {app: api}}, egress: [` + allowDB + `], egressDeny: [{toEndpoints: [{matchLabels: {app: web}}]}]}`, true},
+		{"deny to a selector that selects no peer", `{endpointSelector: {matchLabels: {app: api}}, egress: [` + allowDB + `], egressDeny: [{toEndpoints: [{matchLabels: {app: none}}]}]}`, false},
+		{"deny on TCP 443 only", `{endpointSelector: {matchLabels: {app: api}}, egress: [` + allowDB + `], egressDeny: [{toEndpoints: [{matchLabels: {app: db}}], toPorts: [{ports: [{port: "443", protocol: TCP}]}]}]}`, false},
+	}
+	for _, c := range cases {
+		a := mustAnalyze(t, AnalyzeInput{Endpoints: []Endpoint{epAPI, epWeb, epDB}, Add: []*render.Child{primary(t, "shop", "api", c.spec)}})
+		if !slices.Contains(findingCodes(a), findings.CNP001) {
+			t.Errorf("%s: findings = %v, want an egress flip (CNP-001)", c.name, findingCodes(a))
+		}
+		if got := slices.Contains(findingCodes(a), findings.CNP002); got != c.cnp002 {
+			t.Errorf("%s: CNP-002 = %v, want %v (findings %v)", c.name, got, c.cnp002, findingCodes(a))
+		}
+	}
+}
+
 // The DNS check counts the same policies as the toFQDNs check: candidates
 // apply only while enable-non-default-deny-policies is true.
 func TestAnalyzeDNSCandidatesFollowNonDefaultDeny(t *testing.T) {

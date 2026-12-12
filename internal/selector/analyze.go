@@ -294,7 +294,13 @@ func coversDNS(p portProto) bool {
 //     init and none (world, host, remote-node, cluster, kube-apiserver,
 //     ingress, unmanaged and the rest), CIDR, CIDR-set, node or group peers,
 //     and selectors that may match identities without a CiliumEndpoint. This
-//     is conservative: any of them may be the resolver.
+//     is conservative: any of them may be the resolver;
+//   - when no kube-dns endpoint is visible, the outside target when its
+//     peers select any peer (!peerSet.empty), endpoints included. In that
+//     case the outside target stands for the resolver wherever it is, which
+//     may be an endpoint without the kube-dns label, so a deny on the
+//     endpoints an allow reaches must cancel it. This is conservative too: a
+//     deny on endpoints also cancels an allow to a non-endpoint peer.
 //
 // Deny wins over allow: Cilium 1.18.17 inserts a deny map entry that deletes
 // every allow on the same or a narrower port and protocol for the same
@@ -345,7 +351,7 @@ func (z *analysis) dnsAllowed(i int) bool {
 			for _, d := range r.dirs[1].denies {
 				if d.l3Only || slices.ContainsFunc(d.ports, coversDNS) {
 					ps := z.denyPeers(d)
-					reach(ps, ps.external, false)
+					reach(ps, ps.external || (len(z.kubeDNS) == 0 && !ps.empty()), false)
 				}
 			}
 		}
