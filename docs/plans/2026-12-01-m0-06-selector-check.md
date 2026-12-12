@@ -6025,15 +6025,15 @@ func checkTable(env *envelope.Envelope) TableFunc {
 		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 		fmt.Fprintf(tw, "Default-deny flips: %d\n", len(flips))
 		for _, f := range flips {
-			fmt.Fprintf(tw, "  %s\t%s/%s\t%s -> %s\n", f.Direction, f.Observed.Namespace, f.Observed.Endpoint, checkPosture(*f.Before), checkPosture(*f.After))
+			fmt.Fprintf(tw, "  %s\t%s/%s\t%s -> %s\n", f.Direction, clean(f.Observed.Namespace), clean(f.Observed.Endpoint), checkPosture(*f.Before), checkPosture(*f.After))
 		}
 		fmt.Fprintf(tw, "Widening, candidate allows that apply at once: %d\n", len(widening))
 		for _, x := range widening {
-			fmt.Fprintf(tw, "  %s\t%s/%s\tcandidate %s\n", x.Direction, x.Observed.Namespace, x.Observed.Endpoint, x.Observed.Candidate)
+			fmt.Fprintf(tw, "  %s\t%s/%s\tcandidate %s\n", x.Direction, clean(x.Observed.Namespace), clean(x.Observed.Endpoint), clean(x.Observed.Candidate))
 		}
 		fmt.Fprintf(tw, "L7 bypass, L7 filtering off during evaluation: %d\n", len(bypass))
 		for _, x := range bypass {
-			fmt.Fprintf(tw, "  %s\t%s/%s\t%d/%s\tcandidate %s\n", x.Direction, x.Observed.Namespace, x.Observed.Endpoint, x.Port, x.Protocol, x.Observed.Candidate)
+			fmt.Fprintf(tw, "  %s\t%s/%s\t%d/%s\tcandidate %s\n", x.Direction, clean(x.Observed.Namespace), clean(x.Observed.Endpoint), x.Port, x.Protocol, clean(x.Observed.Candidate))
 		}
 		if err := tw.Flush(); err != nil {
 			return err
@@ -6043,13 +6043,13 @@ func checkTable(env *envelope.Envelope) TableFunc {
 			if *s.Matched {
 				verdict = "matched"
 			}
-			fmt.Fprintf(w, "Selector %s %s on %s/%s: %s\n", s.Observed.Policy, s.Rule, s.Observed.Namespace, s.Observed.Endpoint, verdict)
+			fmt.Fprintf(w, "Selector %s %s on %s/%s: %s\n", clean(s.Observed.Policy), s.Rule, clean(s.Observed.Namespace), clean(s.Observed.Endpoint), verdict)
 			for _, r := range s.Observed.Requirements {
 				mark := " "
 				if r.Met {
 					mark = "x"
 				}
-				fmt.Fprintf(w, "    [%s] %s\n", mark, r.Requirement)
+				fmt.Fprintf(w, "    [%s] %s\n", mark, clean(r.Requirement))
 			}
 		}
 		return nil

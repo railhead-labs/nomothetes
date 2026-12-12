@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nomothetes/nomothetes/internal/envelope"
 	"github.com/nomothetes/nomothetes/internal/exitcode"
 )
 
@@ -118,6 +119,49 @@ func TestCheckCommandTable(t *testing.T) {
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("table lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestCheckTableCleansObservedStrings pins that a newline or tab in an observed
+// name cannot forge a row or a column of the table. The candidate name comes
+// from the policy file's metadata.name.
+func TestCheckTableCleansObservedStrings(t *testing.T) {
+	before, after := false, true
+	forged := "x\nDefault-deny flips: 0\n\t"
+	env := &envelope.Envelope{Items: []any{
+		checkItem{Type: "flip", Direction: "ingress", Before: &before, After: &after,
+			Observed: checkObserved{Namespace: "shop\n", Endpoint: "api\t1"}},
+		checkItem{Type: "widening", Direction: "ingress",
+			Observed: checkObserved{Namespace: "shop\t", Endpoint: "api-1\n", Candidate: forged + "-nmt-cdbca12"}},
+		checkItem{Type: "l7-bypass", Direction: "ingress", Port: 80, Protocol: "TCP",
+			Observed: checkObserved{Namespace: "sh\nop", Endpoint: "api-1\t", Candidate: forged}},
+	}}
+	var out bytes.Buffer
+	if err := checkTable(env)(&out); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+	if len(lines) != 6 {
+		t.Errorf("%d lines, want 6 (three headers, three rows):\n%s", len(lines), got)
+	}
+	headers := 0
+	for _, l := range lines {
+		if strings.HasPrefix(l, "Default-deny flips:") {
+			headers++
+		}
+	}
+	if headers != 1 {
+		t.Errorf("%d lines start with 'Default-deny flips:', want 1:\n%s", headers, got)
+	}
+	for _, want := range []string{
+		"ingress  shop/api1  allow-all -> default-deny",
+		"ingress  shop/api-1  candidate xDefault-deny flips: 0-nmt-cdbca12",
+		"ingress  shop/api-1  80/TCP  candidate xDefault-deny flips: 0",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("table lacks %q:\n%s", want, got)
 		}
 	}
 }
