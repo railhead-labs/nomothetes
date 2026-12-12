@@ -54,7 +54,10 @@ func changeItems(changes []lint.Change) []any {
 	return out
 }
 
-// changesTable lists changes and their labels; Emit sanitizes the text.
+// changesTable lists changes and their labels. Each observed field is
+// cleaned here, as writeTable does for findings: Emit's final Text pass keeps
+// newline and tab, which in a file path or object name would forge rows and
+// columns. The labels are computed by nomo.
 func changesTable(changes []lint.Change) TableFunc {
 	return func(w io.Writer) error {
 		if len(changes) == 0 {
@@ -77,7 +80,7 @@ func changesTable(changes []lint.Change) TableFunc {
 				}
 				labels = strings.Join(parts, ",")
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", c.Observed.File, obj, labels)
+			fmt.Fprintf(tw, "%s\t%s\t%s\n", clean(c.Observed.File), clean(obj), labels)
 		}
 		return tw.Flush()
 	}

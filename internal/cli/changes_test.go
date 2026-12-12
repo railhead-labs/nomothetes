@@ -8,6 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/nomothetes/nomothetes/api/v1alpha1"
+	"github.com/nomothetes/nomothetes/internal/classify"
 	"github.com/nomothetes/nomothetes/internal/envelope"
 	"github.com/nomothetes/nomothetes/internal/exitcode"
 	"github.com/nomothetes/nomothetes/internal/findings"
@@ -115,5 +119,29 @@ func TestLoadLocal(t *testing.T) {
 	}
 	if _, _, err := loadLocal(root); err == nil {
 		t.Fatal("a symlinked workspace file must be refused")
+	}
+}
+
+// TestChangesTableCleansObservedFields checks that a file path or object name
+// holding a newline or tab cannot forge a row or column in the changes table.
+// Git paths arrive with -z, so such a path survives into a Change.
+func TestChangesTableCleansObservedFields(t *testing.T) {
+	forged := "zz\nnomothetes/prod/shop/payments.yaml\tshop/payments\tUnchanged\nx.yaml"
+	mp := &v1alpha1.ManagedPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "shop\tx", Name: "api\nfake\trow"}}
+	changes := []lint.Change{{Path: forged, New: mp, Labels: []classify.Label{classify.FirstPolicy}}}
+	var out bytes.Buffer
+	a := NewApp(strings.NewReader(""), &out, io.Discard)
+	a.Format = FormatTable
+	env := envelope.New("LintResult", envelope.Static, envelope.DataPathOffline)
+	if exitcode.Code(a.Emit(env, changesTable(changes))) != 0 {
+		t.Fatal("Emit failed")
+	}
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(lines) != 3 || !strings.HasPrefix(lines[2], "exit 0") {
+		t.Fatalf("want header, one row and the exit line, got %d lines:\n%s", len(lines), out.String())
+	}
+	want := []string{"zznomothetes/prod/shop/payments.yamlshop/paymentsUnchangedx.yaml", "shopx/apifakerow", "FirstPolicy"}
+	if got := strings.Fields(lines[1]); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("row fields = %q, want %q", got, want)
 	}
 }
