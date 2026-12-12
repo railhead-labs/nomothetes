@@ -144,6 +144,8 @@ func Analyze(in AnalyzeInput) (*Analysis, error) {
 
 	out.Flips = flips(out.Before, out.After)
 	out.Findings = append(out.Findings, z.flipFindings(prims, out.Before)...)
+	out.Widening = z.widening()
+	out.Findings = append(out.Findings, z.wideningFindings(out.Widening)...)
 	return out, nil
 }
 
