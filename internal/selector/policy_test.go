@@ -134,6 +134,10 @@ func TestParseAllow(t *testing.T) {
 		{"FQDN peers are external", `{toFQDNs: [{matchName: example.com}], toPorts: [{ports: [{port: "443"}]}]}`, 1, false, true, false, true},
 		{"CIDR peers are external", `{toCIDR: [10.0.0.0/8]}`, 1, false, true, true, false},
 		{"services count as every peer", `{toServices: [{k8sService: {serviceName: s, namespace: shop}}]}`, 1, true, false, true, false},
+		{"empty FQDN list is no L3 field", `{toFQDNs: [], toPorts: [{ports: [{port: "443"}]}]}`, 1, true, false, false, false},
+		{"empty services list is no L3 field", `{toServices: [], toPorts: [{ports: [{port: "443"}]}]}`, 1, true, false, false, false},
+		{"empty groups list is no L3 field", `{toGroups: [], toPorts: [{ports: [{port: "443"}]}]}`, 1, true, false, false, false},
+		{"empty FQDN list alone allows nothing", `{toFQDNs: []}`, 0, false, false, false, false},
 	}
 	for _, c := range cases {
 		p := mustPolicy(t, nddOn, strings.Replace(base, "RULE", c.rule, 1))

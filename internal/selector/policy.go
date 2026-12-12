@@ -250,7 +250,9 @@ func parseRule(m map[string]any, namespace string, cfg Config) (*rule, error) {
 }
 
 // parseAllow parses one allow entry. It returns nil when the entry allows
-// nothing: an empty entry ("- {}"), or L3 fields that are all empty.
+// nothing: an empty entry ("- {}"), or L3 fields that are all empty. An empty
+// toFQDNs, toGroups, fromGroups or toServices list is not an L3 field, because
+// Cilium treats it as missing.
 func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, matchesInit bool) (*allowRule, error) {
 	prefix := "from"
 	if d == Egress {
@@ -298,18 +300,28 @@ func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, mat
 		if err != nil {
 			return nil, err
 		}
-		l3 = l3 || has
+		if f == prefix+"Groups" || f == "toFQDNs" {
+			// Cilium never checks these lists for being empty, so an empty
+			// one is the same as a missing field, not an L3 field that
+			// selects nothing (1.18 getAggregatedSelectors, 1.20
+			// mergeEndpointSelectors).
+			l3 = l3 || len(list) > 0
+		} else {
+			l3 = l3 || has
+		}
 		a.peers.external = a.peers.external || len(list) > 0
 		a.fqdn = a.fqdn || (f == "toFQDNs" && len(list) > 0)
 	}
 	if d == Egress {
 		// toServices can select backends that are CiliumEndpoints or not;
-		// check cannot resolve them, so they count as every peer.
-		list, has, err := listField(m, "toServices")
+		// check cannot resolve them, so they count as every peer. Cilium
+		// zeroes L3 for toServices only when the list is non-empty, so an
+		// empty list is the same as a missing field.
+		list, _, err := listField(m, "toServices")
 		if err != nil {
 			return nil, err
 		}
-		l3 = l3 || has
+		l3 = l3 || len(list) > 0
 		a.peers.all = a.peers.all || len(list) > 0
 	}
 
