@@ -1,0 +1,470 @@
+package selector
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/nomothetes/nomothetes/api/v1alpha1"
+)
+
+// Policy kinds Evaluate and Analyze read.
+const (
+	kindCNP           = "CiliumNetworkPolicy"
+	kindCCNP          = "CiliumClusterwideNetworkPolicy"
+	kindNetworkPolicy = "NetworkPolicy"
+)
+
+// directions orders the two directions in per-rule arrays.
+var directions = [2]Direction{Ingress, Egress}
+
+// candidateNameRE matches the name of a rendered candidate child (design §3).
+var candidateNameRE = regexp.MustCompile(`-nmt-c[0-9a-f]{6}$`)
+
+// ciliumProtocols are the toPorts protocols Cilium 1.18 to 1.20 accept
+// (api.L4Proto, the union of the three minors). The agent refuses any other
+// value, and check prints the protocol outside "observed", so it must stay a
+// fixed token.
+var ciliumProtocols = []string{"TCP", "UDP", "SCTP", "ICMP", "ICMPV6", "VRRP", "IGMP", "GRE", "IPIP", "IPV6", "ESP", "AH", "ANY"}
+
+// portProto is one toPorts[].ports[] entry.
+type portProto struct {
+	port     string // a number or a port name; "" or "0" means every port
+	endPort  int32
+	protocol string // TCP, UDP, SCTP, ANY, ...
+}
+
+// l7Kind says how a toPorts entry treats L7.
+type l7Kind int
+
+const (
+	l7None   l7Kind = iota // L4 only
+	l7DNSAll               // DNS rules that include matchPattern "*": every name passes
+	l7Filter               // other L7 rules: HTTP, Kafka, DNS without "*", l7proto
+)
+
+// portRule is one toPorts entry.
+type portRule struct {
+	ports []portProto // empty means every port
+	l7    l7Kind
+	dns   bool // has DNS rules, so the DNS proxy runs (CNP-008)
+}
+
+// peers is the L3 part of an allow rule.
+type peers struct {
+	all       bool               // every peer
+	selectors []endpointSelector // fromEndpoints or toEndpoints, scoped
+	entities  []string
+	external  bool // CIDR, CIDR set, FQDN, node or group peers: outside the CiliumEndpoint set
+}
+
+// allowRule is one ingress or egress entry that allows something.
+type allowRule struct {
+	peers  peers
+	l3Only bool       // no toPorts and no icmps: every port
+	ports  []portRule // the toPorts entries
+	fqdn   bool       // toFQDNs is set
+}
+
+// dirRules is one direction of a rule.
+type dirRules struct {
+	present     bool // the direction has allow or deny entries
+	defaultDeny bool // its entries turn the direction default-deny
+	denyOnly    bool // deny entries and no allow entries
+	allows      []*allowRule
+}
+
+// rule is one Cilium rule (spec, or one entry of specs).
+type rule struct {
+	node    bool          // nodeSelector rule: selects the host, never a CiliumEndpoint
+	subject []requirement // the scoped endpointSelector
+	dirs    [2]dirRules   // indexed like directions
+}
+
+// policy is one parsed CNP or CCNP.
+type policy struct {
+	kind, namespace, name string
+	candidate             bool // a rendered Nomothetes candidate child
+	rules                 []*rule
+}
+
+// netpol is one parsed Kubernetes NetworkPolicy. Cilium gives its entries
+// DefaultDeny=true in every direction it has.
+type netpol struct {
+	subject         []requirement
+	ingress, egress bool
+}
+
+// parsePolicy parses a CNP or CCNP the way the cilium-agent imports it
+// (CiliumNetworkPolicy.Parse, Rule.Sanitize). An error means the agent would
+// refuse the whole object.
+func parsePolicy(obj *unstructured.Unstructured, cfg Config) (*policy, error) {
+	p := &policy{kind: obj.GetKind(), name: obj.GetName()}
+	switch p.kind {
+	case kindCNP:
+		p.namespace = obj.GetNamespace()
+		if p.namespace == "" {
+			return nil, errors.New("a CiliumNetworkPolicy needs a namespace")
+		}
+	case kindCCNP:
+	default:
+		return nil, fmt.Errorf("kind %q is not a Cilium network policy", p.kind)
+	}
+	p.candidate = obj.GetLabels()[v1alpha1.LabelManagedBy] == v1alpha1.LabelManagedByValue && candidateNameRE.MatchString(p.name)
+
+	var raws []any
+	if s, ok := obj.Object["spec"]; ok && s != nil {
+		raws = append(raws, s)
+	}
+	if ss, ok := obj.Object["specs"]; ok && ss != nil {
+		list, ok := ss.([]any)
+		if !ok {
+			return nil, errors.New("specs must be a list")
+		}
+		raws = append(raws, list...)
+	}
+	if len(raws) == 0 {
+		return nil, errors.New("spec or specs is required")
+	}
+	for i, raw := range raws {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("rule %d must be a map", i)
+		}
+		r, err := parseRule(m, p.namespace, cfg)
+		if err != nil {
+			return nil, fmt.Errorf("rule %d: %w", i, err)
+		}
+		if r.node && p.kind == kindCNP {
+			return nil, fmt.Errorf("rule %d: a CiliumNetworkPolicy cannot have nodeSelector", i)
+		}
+		p.rules = append(p.rules, r)
+	}
+	return p, nil
+}
+
+func mapField(m map[string]any, key string) (map[string]any, bool, error) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return nil, false, nil
+	}
+	mm, ok := v.(map[string]any)
+	if !ok {
+		return nil, false, fmt.Errorf("%s must be a map", key)
+	}
+	return mm, true, nil
+}
+
+func listField(m map[string]any, key string) ([]any, bool, error) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return nil, false, nil
+	}
+	l, ok := v.([]any)
+	if !ok {
+		return nil, false, fmt.Errorf("%s must be a list", key)
+	}
+	return l, true, nil
+}
+
+// parseRule parses one rule map. namespace is "" for a CCNP.
+func parseRule(m map[string]any, namespace string, cfg Config) (*rule, error) {
+	es, hasES, err := mapField(m, "endpointSelector")
+	if err != nil {
+		return nil, err
+	}
+	_, hasNS, err := mapField(m, "nodeSelector")
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case hasES && hasNS:
+		return nil, errors.New("a rule cannot have both endpointSelector and nodeSelector")
+	case !hasES && !hasNS:
+		return nil, errors.New("a rule needs endpointSelector or nodeSelector")
+	}
+	r := &rule{node: hasNS}
+	matchesInit := false
+	if hasES {
+		plain, err := parseSelector(es, sourceAny)
+		if err != nil {
+			return nil, fmt.Errorf("endpointSelector: %w", err)
+		}
+		matchesInit = plain.hasKey(keyInit)
+		scoped, err := subjectSelector(es, namespace)
+		if err != nil {
+			return nil, fmt.Errorf("endpointSelector: %w", err)
+		}
+		r.subject = scoped.requirements()
+	}
+	edd, _, err := mapField(m, "enableDefaultDeny")
+	if err != nil {
+		return nil, err
+	}
+	total := 0
+	for i, d := range directions {
+		allows, _, err := listField(m, string(d))
+		if err != nil {
+			return nil, err
+		}
+		denies, _, err := listField(m, string(d)+"Deny")
+		if err != nil {
+			return nil, err
+		}
+		total += len(allows) + len(denies)
+		dr := &r.dirs[i]
+		dr.present = len(allows)+len(denies) > 0
+		dr.denyOnly = len(allows) == 0 && len(denies) > 0
+		// Rule.Sanitize: with enable-non-default-deny-policies off, both
+		// directions are forced to default-deny; otherwise an unset value
+		// defaults to true whenever the direction has entries.
+		dr.defaultDeny = dr.present
+		if cfg.NonDefaultDenyPolicies {
+			if v, ok := edd[string(d)].(bool); ok {
+				dr.defaultDeny = dr.present && v
+			}
+		}
+		for j, item := range allows {
+			am, ok := item.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("%s[%d] must be a map", d, j)
+			}
+			a, err := parseAllow(am, d, namespace, cfg, matchesInit)
+			if err != nil {
+				return nil, fmt.Errorf("%s[%d]: %w", d, j, err)
+			}
+			if a != nil {
+				dr.allows = append(dr.allows, a)
+			}
+		}
+	}
+	if total == 0 {
+		return nil, errors.New("a rule must have at least one of ingress, ingressDeny, egress or egressDeny")
+	}
+	return r, nil
+}
+
+// parseAllow parses one allow entry. It returns nil when the entry allows
+// nothing: an empty entry ("- {}"), or L3 fields that are all empty.
+func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, matchesInit bool) (*allowRule, error) {
+	prefix := "from"
+	if d == Egress {
+		prefix = "to"
+	}
+	a := &allowRule{}
+	l3 := false
+
+	eps, has, err := listField(m, prefix+"Endpoints")
+	if err != nil {
+		return nil, err
+	}
+	l3 = l3 || has
+	for i, item := range eps {
+		sm, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("%sEndpoints[%d] must be a map", prefix, i)
+		}
+		es, err := peerSelector(sm, namespace, cfg, matchesInit)
+		if err != nil {
+			return nil, fmt.Errorf("%sEndpoints[%d]: %w", prefix, i, err)
+		}
+		a.peers.selectors = append(a.peers.selectors, es)
+	}
+
+	ents, has, err := listField(m, prefix+"Entities")
+	if err != nil {
+		return nil, err
+	}
+	l3 = l3 || has
+	for _, e := range ents {
+		s, ok := e.(string)
+		if !ok {
+			return nil, fmt.Errorf("%sEntities must hold strings", prefix)
+		}
+		a.peers.entities = append(a.peers.entities, s)
+	}
+
+	externalFields := []string{prefix + "CIDR", prefix + "CIDRSet", prefix + "Nodes", prefix + "Groups"}
+	if d == Egress {
+		externalFields = append(externalFields, "toFQDNs")
+	}
+	for _, f := range externalFields {
+		list, has, err := listField(m, f)
+		if err != nil {
+			return nil, err
+		}
+		l3 = l3 || has
+		a.peers.external = a.peers.external || len(list) > 0
+		a.fqdn = a.fqdn || (f == "toFQDNs" && len(list) > 0)
+	}
+	if d == Egress {
+		// toServices can select backends that are CiliumEndpoints or not;
+		// check cannot resolve them, so they count as every peer.
+		list, has, err := listField(m, "toServices")
+		if err != nil {
+			return nil, err
+		}
+		l3 = l3 || has
+		a.peers.all = a.peers.all || len(list) > 0
+	}
+
+	toPorts, _, err := listField(m, "toPorts")
+	if err != nil {
+		return nil, err
+	}
+	for i, item := range toPorts {
+		pm, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("toPorts[%d] must be a map", i)
+		}
+		pr, err := parsePortRule(pm)
+		if err != nil {
+			return nil, fmt.Errorf("toPorts[%d]: %w", i, err)
+		}
+		a.ports = append(a.ports, pr)
+	}
+	icmps, _, err := listField(m, "icmps")
+	if err != nil {
+		return nil, err
+	}
+	a.l3Only = len(toPorts) == 0 && len(icmps) == 0
+
+	switch {
+	case !l3 && a.l3Only:
+		return nil, nil // "- {}": the direction is on and nothing is allowed
+	case !l3:
+		a.peers.all = true // toPorts or icmps without L3 peers allow every peer
+	case !a.peers.all && !a.peers.external && len(a.peers.selectors) == 0 && !slices.ContainsFunc(a.peers.entities, func(e string) bool { return e != "none" }):
+		return nil, nil // only empty L3 lists or entity none: nothing is selected
+	}
+	return a, nil
+}
+
+func parsePortRule(m map[string]any) (portRule, error) {
+	var pr portRule
+	ports, _, err := listField(m, "ports")
+	if err != nil {
+		return pr, err
+	}
+	for i, item := range ports {
+		pm, ok := item.(map[string]any)
+		if !ok {
+			return pr, fmt.Errorf("ports[%d] must be a map", i)
+		}
+		pp := portProto{protocol: "ANY"}
+		switch v := pm["port"].(type) {
+		case nil:
+		case string:
+			pp.port = v
+		case int64:
+			pp.port = strconv.FormatInt(v, 10)
+		case float64:
+			pp.port = strconv.FormatInt(int64(v), 10)
+		default:
+			return pr, fmt.Errorf("ports[%d].port must be a string or number", i)
+		}
+		switch v := pm["endPort"].(type) {
+		case nil:
+		case int64:
+			pp.endPort = int32(v)
+		case float64:
+			pp.endPort = int32(v)
+		default:
+			return pr, fmt.Errorf("ports[%d].endPort must be a number", i)
+		}
+		switch v := pm["protocol"].(type) {
+		case nil:
+		case string:
+			if v != "" {
+				pp.protocol = strings.ToUpper(v)
+			}
+			if !slices.Contains(ciliumProtocols, pp.protocol) {
+				return pr, fmt.Errorf("ports[%d].protocol %q is not a protocol Cilium knows", i, v)
+			}
+		default:
+			return pr, fmt.Errorf("ports[%d].protocol must be a string", i)
+		}
+		pr.ports = append(pr.ports, pp)
+	}
+	rules, _, err := mapField(m, "rules")
+	if err != nil {
+		return pr, err
+	}
+	filter := false
+	for _, k := range []string{"http", "kafka", "l7"} {
+		if list, _, _ := listField(rules, k); len(list) > 0 {
+			filter = true
+		}
+	}
+	if s, _ := rules["l7proto"].(string); s != "" {
+		filter = true
+	}
+	dns, _, err := listField(rules, "dns")
+	if err != nil {
+		return pr, err
+	}
+	pr.dns = len(dns) > 0
+	dnsAll := false
+	for _, item := range dns {
+		if dm, ok := item.(map[string]any); ok && dm["matchPattern"] == "*" {
+			dnsAll = true
+		}
+	}
+	switch {
+	case filter || (pr.dns && !dnsAll):
+		pr.l7 = l7Filter
+	case dnsAll:
+		pr.l7 = l7DNSAll
+	}
+	return pr, nil
+}
+
+// parseNetworkPolicy parses a networking.k8s.io/v1 NetworkPolicy the way
+// Cilium does (pkg/k8s/network_policy.go): an ingress entry exists when the
+// policy has ingress rules, or policyTypes holds Ingress, or policyTypes does
+// not hold Egress; an egress entry exists when it has egress rules or
+// policyTypes holds Egress.
+func parseNetworkPolicy(obj *unstructured.Unstructured) (*netpol, error) {
+	if obj.GetKind() != kindNetworkPolicy {
+		return nil, fmt.Errorf("kind %q is not a NetworkPolicy", obj.GetKind())
+	}
+	ns := obj.GetNamespace()
+	if ns == "" {
+		ns = "default"
+	}
+	spec, _, err := mapField(obj.Object, "spec")
+	if err != nil {
+		return nil, err
+	}
+	podSelector, _, err := mapField(spec, "podSelector")
+	if err != nil {
+		return nil, err
+	}
+	es, err := networkPolicySubject(podSelector, ns)
+	if err != nil {
+		return nil, fmt.Errorf("podSelector: %w", err)
+	}
+	types, _, err := listField(spec, "policyTypes")
+	if err != nil {
+		return nil, err
+	}
+	ingress, _, err := listField(spec, "ingress")
+	if err != nil {
+		return nil, err
+	}
+	egress, _, err := listField(spec, "egress")
+	if err != nil {
+		return nil, err
+	}
+	has := func(t string) bool { return slices.Contains(types, any(t)) }
+	return &netpol{
+		subject: es.requirements(),
+		ingress: len(ingress) > 0 || has("Ingress") || !has("Egress"),
+		egress:  len(egress) > 0 || has("Egress"),
+	}, nil
+}
