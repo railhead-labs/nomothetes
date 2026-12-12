@@ -95,8 +95,9 @@ pull request's author or the promoter.
 - A team entry is `@org/team`. The default `github.token` cannot read
   organisation team membership. Pass a token with organisation members read
   access (a GitHub App installation token or a fine-grained token) as
-  `github-token`, or list users instead. Without it, `verify` exits 4 and
-  says why.
+  `github-token`, or list users instead. Without it, `verify` cannot read
+  the team and does not count that member's approval: CLS-001 stays
+  blocking (exit 1), and the output says why.
 - The approval must be on the commit this run checked out. If the pull
   request moved on while `verify` ran, that run counts no approval; the run
   for the new commit decides.
@@ -148,7 +149,7 @@ consent clears VER-001.
 | 0 | pass |
 | 1 | a blocking finding (for example CLS-001: measured evidence missing, or CLS-002 without a bound consent) |
 | 3 | inconclusive (VER-001: the live status is not written by the operator for this generation). No consent clears it; run `verify` again once the operator has reconciled the policy |
-| 4 | environment (cluster unreachable, reviews unreadable, missing token) |
+| 4 | environment: a missing token or unreadable event file, a Git problem, or a cluster or GitHub API problem when no blocking finding already fails the run. An unreachable cluster or unreadable reviews usually leave CLS-001 unapproved, so such a run exits 1 and lists the problem |
 
 `verify` honours `--fail-on`, but leave it at the default: warnings include
 REV-001 (removal or revert), and rollbacks must never be blocked.
