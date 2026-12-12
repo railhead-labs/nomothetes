@@ -533,6 +533,11 @@ CiliumEndpoints. It lists endpoint-directions whose default-deny changes
 endpoint-ports where a candidate switches L7 filtering off (l7-bypass).
 check only reads. Its evidence label is "estimate".
 
+check takes no --accept and applies no consent. In JSON output each
+finding's "consent" names the plan --accept value that clears it.
+plan --accept inconclusive clears the cannot-evaluate findings EVAL-001
+to EVAL-004 (never VER-001 or WAVE-002); check still exits 3 for them.
+
 Exit codes: 0 pass, 1 blocking finding, 2 usage, 3 cannot evaluate,
 4 environment.`,
 		RunE: a.run(func(cmd *cobra.Command, args []string) error {
@@ -605,7 +610,11 @@ type checkRequirement struct {
 }
 
 // checkEnvelope builds the CheckResult envelope. Complete is false when any
-// finding is inconclusive.
+// finding is inconclusive, whether or not a consent clears it: check applies
+// no consent, so every finding keeps Consented false and the exit code is
+// findings.ExitCode of the findings as they are. A finding's Consent names
+// the plan --accept value that clears it ("inconclusive" for EVAL-001 to
+// EVAL-004, design §16.3 item 4).
 func checkEnvelope(res *checkResult, contextName string, explain bool) *envelope.Envelope {
 	env := envelope.New("CheckResult", envelope.Estimate, envelope.DataPathAPIServer)
 	env.Context = contextName
@@ -690,6 +699,30 @@ func checkSelectors(o *unstructured.Unstructured) []checkRuleSelector {
 	return out
 }
 
+// checkInconclusive returns the codes of the inconclusive findings in fs,
+// sorted and without duplicates, split by whether `plan --accept
+// inconclusive` clears them (design §16.3 item 4). It asks
+// findings.ApplyConsents, which reads each code's consent from the
+// catalogue, so check and plan agree: EVAL-001 to EVAL-004 are clearable,
+// and any other inconclusive code (VER-001, WAVE-002) is not. It only
+// reports: check applies no consent, and a cannot-evaluate result still
+// exits 3.
+func checkInconclusive(fs []findings.Finding) (clearable, other []string) {
+	for _, f := range findings.ApplyConsents(fs, []findings.Consent{findings.ConsentInconclusive}) {
+		if f.Severity != findings.Inconclusive {
+			continue
+		}
+		if f.Consented {
+			clearable = append(clearable, string(f.Code))
+		} else {
+			other = append(other, string(f.Code))
+		}
+	}
+	slices.Sort(clearable)
+	slices.Sort(other)
+	return slices.Compact(clearable), slices.Compact(other)
+}
+
 func checkPosture(defaultDeny bool) string {
 	if defaultDeny {
 		return "default-deny"
@@ -697,7 +730,9 @@ func checkPosture(defaultDeny bool) string {
 	return "allow-all"
 }
 
-// checkTable prints the items of a CheckResult envelope. Emit adds the findings.
+// checkTable prints the items of a CheckResult envelope and names the
+// inconclusive findings that `plan --accept inconclusive` clears (and any that
+// no consent clears). Emit adds the findings.
 func checkTable(env *envelope.Envelope) TableFunc {
 	return func(w io.Writer) error {
 		var flips, widening, bypass, selectors []checkItem
@@ -732,6 +767,13 @@ func checkTable(env *envelope.Envelope) TableFunc {
 		}
 		if err := tw.Flush(); err != nil {
 			return err
+		}
+		clearable, other := checkInconclusive(env.Findings)
+		if len(clearable) > 0 {
+			fmt.Fprintf(w, "Cannot evaluate, plan --accept inconclusive clears: %s\n", strings.Join(clearable, ", "))
+		}
+		if len(other) > 0 {
+			fmt.Fprintf(w, "Cannot evaluate, no consent clears: %s\n", strings.Join(other, ", "))
 		}
 		for _, s := range selectors {
 			verdict := "missed"
