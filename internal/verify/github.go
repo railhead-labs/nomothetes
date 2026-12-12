@@ -11,6 +11,7 @@ import (
 	"os"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -38,12 +39,20 @@ const (
 var (
 	repoRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	slugRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	// shaRE is a full commit SHA: SHA-1, or SHA-256 in repositories that use it.
+	shaRE = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 )
+
+// validSHA reports whether s is a full lowercase commit SHA. An empty head
+// must never be compared with a review's commit_id: GitHub returns null
+// (decoded as "") for a commit a force-push garbage-collected.
+func validSHA(s string) bool { return shaRE.MatchString(s) }
 
 // GitHubFromEnv builds a GitHub client from the GitHub Actions environment:
 // GITHUB_EVENT_PATH (the event payload, for pull_request.number),
 // GITHUB_REPOSITORY, GITHUB_API_URL and GITHUB_TOKEN. It returns nil, nil
-// when the run is not for a pull request.
+// when the run is not for a pull request, and an error when the pull request
+// has no commit SHA as pull_request.head.sha.
 func GitHubFromEnv(getenv func(string) string) (*GitHub, error) {
 	eventPath := getenv("GITHUB_EVENT_PATH")
 	if eventPath == "" {
@@ -76,19 +85,25 @@ func GitHubFromEnv(getenv func(string) string) (*GitHub, error) {
 	if err != nil || u.Scheme != "https" || u.Host == "" {
 		return nil, errors.New("GITHUB_API_URL must be an https URL")
 	}
+	// "." and ".." match repoRE but are path segments, as in TeamMembers.
 	repo := getenv("GITHUB_REPOSITORY")
-	if !repoRE.MatchString(repo) {
+	owner, name, _ := strings.Cut(repo, "/")
+	if !repoRE.MatchString(repo) || dotSegment(owner) || dotSegment(name) {
 		return nil, errors.New("GITHUB_REPOSITORY must be owner/name")
 	}
 	token := getenv("GITHUB_TOKEN")
 	if token == "" {
 		return nil, errors.New("GITHUB_TOKEN is not set; verify needs it to read pull-request reviews")
 	}
+	if !validSHA(event.PullRequest.Head.SHA) {
+		return nil, errors.New("GITHUB_EVENT_PATH: pull_request.head.sha is missing or not a commit SHA")
+	}
 	return &GitHub{API: api, Repo: repo, PR: event.PullRequest.Number, Token: token,
 		HeadSHA: event.PullRequest.Head.SHA, HTTP: &http.Client{Timeout: 30 * time.Second}}, nil
 }
 
-// PullRequest implements Reviews.
+// PullRequest implements Reviews. It fails when the response's head.sha is
+// missing or not a commit SHA, so an empty head never reaches approvedOn.
 func (g *GitHub) PullRequest(ctx context.Context) (PullRequest, error) {
 	var pr struct {
 		User struct {
@@ -98,8 +113,12 @@ func (g *GitHub) PullRequest(ctx context.Context) (PullRequest, error) {
 			SHA string `json:"sha"`
 		} `json:"head"`
 	}
-	if err := g.get(ctx, "/repos/"+g.Repo+"/pulls/"+strconv.Itoa(g.PR), nil, &pr); err != nil {
+	path := "/repos/" + g.Repo + "/pulls/" + strconv.Itoa(g.PR)
+	if err := g.get(ctx, path, nil, &pr); err != nil {
 		return PullRequest{}, err
+	}
+	if !validSHA(pr.Head.SHA) {
+		return PullRequest{}, fmt.Errorf("GitHub API %s: head.sha is missing or not a commit SHA", path)
 	}
 	if g.HeadSHA != "" && pr.Head.SHA != g.HeadSHA {
 		return PullRequest{}, fmt.Errorf("the pull request head moved from %.12s to %.12s after this run started; the newer commit's run decides", g.HeadSHA, pr.Head.SHA)
@@ -184,7 +203,8 @@ func (g *GitHub) get(ctx context.Context, path string, q url.Values, v any) erro
 }
 
 // do sends one GET. The token goes only to g.API. Error text never includes
-// the response body.
+// the response body. read sees at most maxGitHubBody bytes; when it fails on
+// a body cut at that cap, the error says the body was truncated.
 func (g *GitHub) do(ctx context.Context, path string, q url.Values, read func(io.Reader) error) error {
 	u := g.API + path
 	if len(q) > 0 {
@@ -210,5 +230,14 @@ func (g *GitHub) do(ctx context.Context, path string, q url.Values, read func(io
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GitHub API %s: HTTP %d", path, resp.StatusCode)
 	}
-	return read(io.LimitReader(resp.Body, maxGitHubBody))
+	body := &io.LimitedReader{R: resp.Body, N: maxGitHubBody}
+	if err := read(body); err != nil {
+		if body.N == 0 {
+			if n, _ := io.ReadFull(resp.Body, make([]byte, 1)); n == 1 {
+				return fmt.Errorf("GitHub API %s: the response is larger than %d bytes and was truncated", path, maxGitHubBody)
+			}
+		}
+		return fmt.Errorf("GitHub API %s: %w", path, err)
+	}
+	return nil
 }

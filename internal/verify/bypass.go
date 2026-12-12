@@ -132,8 +132,13 @@ func (b *bypass) load(ctx context.Context) {
 }
 
 // approvedOn returns the lowercase logins whose latest decisive review is an
-// approval of head, in first-review order.
+// approval of head, in first-review order. head must be a commit SHA, and a
+// review with an empty commit_id (null in the API, for example after a
+// force-push garbage-collected its commit) approves nothing.
 func approvedOn(reviews []Review, head string) []string {
+	if !validSHA(head) {
+		return nil
+	}
 	latest := map[string]Review{}
 	var order []string
 	for _, rv := range reviews {
@@ -148,7 +153,7 @@ func approvedOn(reviews []Review, head string) []string {
 	}
 	var out []string
 	for _, login := range order {
-		if rv := latest[login]; rv.State == "APPROVED" && rv.CommitID == head {
+		if rv := latest[login]; rv.State == "APPROVED" && rv.CommitID != "" && rv.CommitID == head {
 			out = append(out, login)
 		}
 	}

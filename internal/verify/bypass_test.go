@@ -192,3 +192,33 @@ func reversed[T any](s []T) []T {
 	slices.Reverse(s)
 	return s
 }
+
+// TestApprovalNeedsACommitAndAHead checks that approvedOn counts only an
+// approval whose commit_id is the head, and that the head is a commit SHA:
+// an empty commit_id (null in the API) never matches, not even an empty head.
+func TestApprovalNeedsACommitAndAHead(t *testing.T) {
+	sha256 := strings.Repeat("a", 64)
+	for name, c := range map[string]struct {
+		reviews []Review
+		head    string
+	}{
+		"null commit_id, valid head":               {[]Review{{"carol", "APPROVED", ""}}, head},
+		"null commit_id, empty head":               {[]Review{{"carol", "APPROVED", ""}}, ""},
+		"short head":                               {[]Review{{"carol", "APPROVED", "1111111"}}, "1111111"},
+		"upper-case head":                          {[]Review{{"carol", "APPROVED", strings.Repeat("A", 40)}}, strings.Repeat("A", 40)},
+		"null commit_id after an approval of head": {[]Review{{"carol", "APPROVED", head}, {"carol", "APPROVED", ""}}, head},
+	} {
+		if got := approvedOn(c.reviews, c.head); len(got) != 0 {
+			t.Errorf("%s: approvedOn = %v, want none", name, got)
+		}
+	}
+	if got := approvedOn([]Review{{"Carol", "APPROVED", sha256}}, sha256); len(got) != 1 || got[0] != "carol" {
+		t.Errorf("a SHA-256 head must be matched: %v", got)
+	}
+	// Through check: a pull request whose head is empty, with an approval
+	// whose commit_id is null, is not approved.
+	b := &bypass{approvers: []string{"carol"}, reviews: &fakeReviews{pr: PullRequest{Author: "alice"}, reviews: []Review{{"carol", "APPROVED", ""}}}}
+	if ok, why := b.check(context.Background(), acceptedPolicy("INC-42"), ""); ok {
+		t.Fatalf("an empty head must not match a null commit_id: %q", why)
+	}
+}

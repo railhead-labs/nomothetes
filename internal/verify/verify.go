@@ -3,6 +3,7 @@ package verify
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -29,6 +30,7 @@ type Cluster interface {
 	// UID returns the uid of the kube-system namespace.
 	UID(ctx context.Context) (string, error)
 	// GetPolicy returns the live ManagedPolicy or ClusterManagedPolicy, or nil when it does not exist.
+	// Run treats a nil pointer in the interface (a typed nil) as nil too.
 	GetPolicy(ctx context.Context, kind, namespace, name string) (v1alpha1.PolicyObject, error)
 }
 
@@ -167,6 +169,10 @@ func (r *runner) measured(ctx context.Context, c lint.Change) findings.Finding {
 	}
 	obs.Detail = labels + ": " + strings.Join(reasons, "; ")
 	if untrusted != "" {
+		// StatusTrusted's reason can name a field manager that a cluster
+		// client chose. The reasons above are nomo's fixed text; it is added
+		// only here, in the finding's observed detail.
+		obs.Detail += "; trust check: " + untrusted
 		return findings.New(findings.VER001, obs)
 	}
 	return findings.New(findings.CLS001, obs)
@@ -174,7 +180,10 @@ func (r *runner) measured(ctx context.Context, c lint.Change) findings.Finding {
 
 // checkRecord checks a promotion record against the BASE workspace and the
 // live cluster. It returns whether the record meets the requirement, why, and
-// a non-empty reason when the live status is not trusted.
+// a non-empty reason when the live status is not trusted. That third value is
+// StatusTrusted's reason, built from cluster data (a field-manager name), so
+// it goes only into the finding's observed detail; the second is then fixed
+// text.
 func (r *runner) checkRecord(ctx context.Context, c lint.Change, rec v1alpha1.PromotionRecord) (bool, string, string) {
 	p := c.New
 	if h := resourceHash(p); h == "" || h != rec.ContentHash {
@@ -211,7 +220,7 @@ func (r *runner) checkRecord(ctx context.Context, c lint.Change, rec v1alpha1.Pr
 	}
 	r.res.ClusterRead = true
 	switch {
-	case live == nil:
+	case isNil(live):
 		return false, "the live policy does not exist", ""
 	case string(live.GetUID()) != rec.MP:
 		return false, "the promotion record names another policy uid", ""
@@ -221,16 +230,30 @@ func (r *runner) checkRecord(ctx context.Context, c lint.Change, rec v1alpha1.Pr
 		return false, "the live candidate is not the promoted content", ""
 	}
 	if ok, why := StatusTrusted(live); !ok {
-		return false, "live status is not trusted: " + why, why
+		return false, "live status is not trusted", why
 	}
 	ok, why := r.opts.Evidence(live, rec, r.ws.EffectiveGates(cluster.Class))
 	return ok, why, ""
 }
 
+// envError records an environment problem once: one unreachable context
+// can fail the record check of several changes.
 func (r *runner) envError(format string, args ...any) (bool, string, string) {
 	msg := fmt.Sprintf(format, args...)
-	r.res.Errors = append(r.res.Errors, msg)
+	if !slices.Contains(r.res.Errors, msg) {
+		r.res.Errors = append(r.res.Errors, msg)
+	}
 	return false, "the promotion record could not be checked (environment error)", ""
+}
+
+// isNil reports whether p is nil or holds a nil pointer (a typed nil), whose
+// methods would panic.
+func isNil(p v1alpha1.PolicyObject) bool {
+	if p == nil {
+		return true
+	}
+	v := reflect.ValueOf(p)
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
 func clusterByName(ws *workspace.Workspace, name string) (workspace.Cluster, bool) {

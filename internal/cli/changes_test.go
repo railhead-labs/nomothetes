@@ -16,6 +16,7 @@ import (
 	"github.com/nomothetes/nomothetes/internal/exitcode"
 	"github.com/nomothetes/nomothetes/internal/findings"
 	"github.com/nomothetes/nomothetes/internal/lint"
+	"github.com/nomothetes/nomothetes/internal/manifest"
 )
 
 func bypassEnvelope() *envelope.Envelope {
@@ -143,5 +144,53 @@ func TestChangesTableCleansObservedFields(t *testing.T) {
 	want := []string{"zznomothetes/prod/shop/payments.yamlshop/paymentsUnchangedx.yaml", "shopx/apifakerow", "FirstPolicy"}
 	if got := strings.Fields(lines[1]); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("row fields = %q, want %q", got, want)
+	}
+}
+
+// TestLoadLocalRefusesSymlinkedDirectories checks that a symlink anywhere
+// between the repository root and the file is refused, not only in the last
+// component: os.Lstat follows symlinks in the directories above it. The root
+// itself may be a symlink (macOS /var is one).
+func TestLoadLocalRefusesSymlinkedDirectories(t *testing.T) {
+	root, elsewhere := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(elsewhere, "ignore.yaml"), []byte("ignore: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(root, ".nomo")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ign, err := loadLocal(root); err == nil || ign != nil || !strings.Contains(err.Error(), ".nomo") {
+		t.Fatalf("a symlinked .nomo must be refused, got %v %v", ign, err)
+	}
+
+	real := t.TempDir()
+	wsText := "clusters:\n- {name: dev-us, context: kind-nomo, class: dev, delivery: direct, clusterUID: u1}\n"
+	if err := os.WriteFile(filepath.Join(real, "nomothetes.yaml"), []byte(wsText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "repo")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if ws, _, err := loadLocal(link); err != nil || ws == nil {
+		t.Fatalf("a symlinked repository root must still be read: %v %v", ws, err)
+	}
+}
+
+// TestLoadLocalCapsTheRead checks that nomothetes.yaml and .nomo/ignore.yaml
+// are read only up to manifest.MaxFileBytes, as working-tree policy files are.
+func TestLoadLocalCapsTheRead(t *testing.T) {
+	for _, rel := range []string{"nomothetes.yaml", ".nomo/ignore.yaml"} {
+		root := t.TempDir()
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, manifest.MaxFileBytes+1), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := loadLocal(root); err == nil || !strings.Contains(err.Error(), "larger than") {
+			t.Errorf("%s: an oversized file must be refused, got %v", rel, err)
+		}
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/nomothetes/nomothetes/internal/exitcode"
 	"github.com/nomothetes/nomothetes/internal/findings"
 	"github.com/nomothetes/nomothetes/internal/lint"
+	"github.com/nomothetes/nomothetes/internal/manifest"
 	"github.com/nomothetes/nomothetes/internal/workspace"
 )
 
@@ -131,21 +132,48 @@ func resolveRepoRoot(ctx context.Context, flag string, requireGit bool) (string,
 }
 
 // loadLocal reads nomothetes.yaml and .nomo/ignore.yaml from the working tree
-// for plain `nomo lint`. Missing files give nil. Symlinks are refused.
+// for plain `nomo lint`. Missing files give nil. A symlink anywhere between
+// root and the file is refused (os.Lstat follows the directories above the
+// last component), and a file over manifest.MaxFileBytes is refused.
 func loadLocal(root string) (*workspace.Workspace, *findings.IgnoreFile, error) {
 	read := func(rel string) ([]byte, error) {
-		p := filepath.Join(root, filepath.FromSlash(rel))
-		info, err := os.Lstat(p)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
+		parts := strings.Split(rel, "/")
+		p := root
+		var info os.FileInfo
+		for i, part := range parts {
+			p = filepath.Join(p, part)
+			var err error
+			info, err = os.Lstat(p)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			if i < len(parts)-1 && !info.IsDir() {
+				return nil, fmt.Errorf("%s is not a directory (symlinks are never followed)", strings.Join(parts[:i+1], "/"))
+			}
 		}
 		if !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("%s is not a regular file", rel)
 		}
-		return os.ReadFile(p)
+		if info.Size() > manifest.MaxFileBytes {
+			return nil, fmt.Errorf("%s is larger than %d bytes", rel, manifest.MaxFileBytes)
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		// The read is capped too, so a file that grows after Lstat cannot pass.
+		data, err := io.ReadAll(io.LimitReader(f, manifest.MaxFileBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(data) > manifest.MaxFileBytes {
+			return nil, fmt.Errorf("%s is larger than %d bytes", rel, manifest.MaxFileBytes)
+		}
+		return data, nil
 	}
 	var ws *workspace.Workspace
 	var ign *findings.IgnoreFile

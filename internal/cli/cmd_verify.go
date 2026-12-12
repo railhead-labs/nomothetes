@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -12,6 +13,7 @@ import (
 	"github.com/nomothetes/nomothetes/api/v1alpha1"
 	"github.com/nomothetes/nomothetes/internal/envelope"
 	"github.com/nomothetes/nomothetes/internal/exitcode"
+	"github.com/nomothetes/nomothetes/internal/findings"
 	"github.com/nomothetes/nomothetes/internal/lint"
 	"github.com/nomothetes/nomothetes/internal/verify"
 	"github.com/nomothetes/nomothetes/internal/workspace"
@@ -54,14 +56,27 @@ func newVerifyCmd(a *App) *cobra.Command {
 			if gh != nil {
 				opts.Reviews = gh
 			}
+			// One Kube per context for the whole run, a failure included, so
+			// each context is built once and its error reported once.
+			type built struct {
+				k   *Kube
+				err error
+			}
+			byContext := map[string]built{}
 			var kubes []*Kube
 			opts.Connect = func(_ context.Context, c workspace.Cluster) (verify.Cluster, error) {
-				k, err := a.NewKube(c.Context)
-				if err != nil {
-					return nil, err
+				b, ok := byContext[c.Context]
+				if !ok {
+					b.k, b.err = a.NewKube(c.Context)
+					byContext[c.Context] = b
+					if b.err == nil {
+						kubes = append(kubes, b.k)
+					}
 				}
-				kubes = append(kubes, k)
-				return kubeCluster{k}, nil
+				if b.err != nil {
+					return nil, b.err
+				}
+				return kubeCluster{b.k}, nil
 			}
 			res, err := verify.Run(cmd.Context(), opts)
 			if err != nil {
@@ -73,16 +88,24 @@ func newVerifyCmd(a *App) *cobra.Command {
 			}
 			env.Items = changeItems(res.Changes)
 			env.Findings = append(env.Findings, res.Findings...)
-			for _, k := range kubes {
-				k.Warnings.DrainInto(env)
-			}
+			// Errors first: AddServerMessage drops messages past
+			// MaxServerMessages and JSON truncation drops the last ones
+			// first, and the errors explain an exit 4.
 			for _, e := range res.Errors {
 				env.AddServerMessage(e)
 			}
+			for _, k := range kubes {
+				k.Warnings.DrainInto(env)
+			}
 			env.SetExitFromFindings(a.FailOn)
 			if len(res.Errors) > 0 && env.ExitCode != exitcode.Blocking {
-				env.ExitCode, env.Complete = exitcode.Environment, false
+				env.ExitCode = exitcode.Environment
 			}
+			// A check did not run when an environment problem occurred or the
+			// live status could not be trusted (VER-001), whatever the exit code.
+			env.Complete = len(res.Errors) == 0 && !slices.ContainsFunc(env.Findings, func(f findings.Finding) bool {
+				return f.Code == findings.VER001
+			})
 			if err := writeBypassBanner(a, env); err != nil {
 				return err
 			}

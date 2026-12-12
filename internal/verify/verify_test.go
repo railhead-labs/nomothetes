@@ -360,3 +360,94 @@ func TestInconclusiveConsentNeverClearsVER001(t *testing.T) {
 		t.Fatalf("inconclusive must never clear VER-001: %+v", res.Findings)
 	}
 }
+
+// hostileManager is a field-manager name a cluster client chose, with a
+// newline, a tab and a bidi override.
+const hostileManager = "evil\nmanager\tx\U0000202Eroot"
+
+// withoutObserved returns v (decoded JSON) with every "observed" member
+// removed, so a test can check that a string appears nowhere else.
+func withoutObserved(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := map[string]any{}
+		for k, e := range x {
+			if k != "observed" {
+				out[k] = withoutObserved(e)
+			}
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = withoutObserved(e)
+		}
+		return out
+	}
+	return v
+}
+
+// TestUntrustedStatusReasonIsObservedOnly checks contract rule 5 for the
+// trust check: the reason checkRecord gives is fixed text, and StatusTrusted's
+// reason, which names a client-chosen field manager, travels only in the
+// finding's observed detail, never in its message or in Result.Errors.
+func TestUntrustedStatusReasonIsObservedOnly(t *testing.T) {
+	recText := record(t, "uid-prod")
+	ann := map[string]string{v1alpha1.AnnotationPromotion: recText}
+	cl := &fakeCluster{uid: "uid-prod", policy: livePolicy(t, hostileManager, 4)}
+
+	docs := manifest.Parse(mpPath, []byte(mp(true, false, ann)))
+	w, err := workspace.Parse([]byte(ws))
+	if err != nil || len(docs) != 1 || docs[0].Policy == nil {
+		t.Fatalf("setup: %v %+v", err, docs)
+	}
+	rec, err := v1alpha1.ParsePromotionRecord(recText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &runner{opts: Options{Connect: func(context.Context, workspace.Cluster) (Cluster, error) { return cl, nil }, Evidence: NoEvidenceYet},
+		ws: w, res: &Result{}}
+	ok, why, observed := r.checkRecord(context.Background(), lint.Change{Path: mpPath, New: docs[0].Policy}, rec)
+	if ok || why != "live status is not trusted" || !strings.Contains(observed, "evil") {
+		t.Fatalf("checkRecord = %v, %q, %q; want fixed text, and the manager only in the third value", ok, why, observed)
+	}
+
+	res := run(t, promotionRepo(t, ann), cl, nil, nil)
+	f := cls001(t, res)
+	if f.Code != findings.VER001 || strings.Contains(f.Message, "evil") ||
+		!strings.Contains(f.Observed.Detail, "live status is not trusted") || !strings.Contains(f.Observed.Detail, "evil") {
+		t.Fatalf("finding = %+v", f)
+	}
+	for _, e := range res.Errors {
+		if strings.Contains(e, "evil") {
+			t.Fatalf("the manager name reached Result.Errors: %q", e)
+		}
+	}
+	b, err := json.Marshal(res.Findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v any
+	if err := json.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
+	}
+	rest, err := json.Marshal(withoutObserved(v))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "evil") || strings.Contains(string(rest), "evil") {
+		t.Fatalf("the manager name must appear only under observed:\n%s", b)
+	}
+}
+
+// TestTypedNilLivePolicyDoesNotExist checks that a Cluster returning a nil
+// *ManagedPolicy as a PolicyObject (a typed nil) means "does not exist",
+// instead of a panic in live.GetUID().
+func TestTypedNilLivePolicyDoesNotExist(t *testing.T) {
+	ann := map[string]string{v1alpha1.AnnotationPromotion: record(t, "uid-prod")}
+	cl := &fakeCluster{uid: "uid-prod", policy: (*v1alpha1.ManagedPolicy)(nil)}
+	f := cls001(t, run(t, promotionRepo(t, ann), cl, nil, nil))
+	if f.Code != findings.CLS001 || f.Consented || !strings.Contains(f.Observed.Detail, "the live policy does not exist") {
+		t.Fatalf("finding = %+v", f)
+	}
+}

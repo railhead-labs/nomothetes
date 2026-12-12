@@ -139,3 +139,133 @@ func TestGitHubTeamDotSegmentsRefused(t *testing.T) {
 		t.Errorf("a slug that only starts with dots is not a path segment: %v, %v", m, err)
 	}
 }
+
+// eventEnv writes event as the GitHub event payload and returns a complete
+// Actions environment that points at it.
+func eventEnv(t *testing.T, event string) func(string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "event.json")
+	if err := os.WriteFile(p, []byte(event), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]string{"GITHUB_EVENT_PATH": p, "GITHUB_REPOSITORY": "org/gitops", "GITHUB_TOKEN": "t"}
+	return func(k string) string { return m[k] }
+}
+
+// TestGitHubFromEnvNeedsAHeadSHA checks that an event without a commit SHA
+// as pull_request.head.sha is refused. An empty head would match every
+// review whose commit_id GitHub returns as null.
+func TestGitHubFromEnvNeedsAHeadSHA(t *testing.T) {
+	for name, sha := range map[string]string{
+		"missing":    ``,
+		"null":       `,"head":{"sha":null}`,
+		"empty":      `,"head":{"sha":""}`,
+		"short":      `,"head":{"sha":"1111111"}`,
+		"41 chars":   `,"head":{"sha":"` + strings.Repeat("1", 41) + `"}`,
+		"upper case": `,"head":{"sha":"` + strings.Repeat("A", 40) + `"}`,
+		"not hex":    `,"head":{"sha":"` + strings.Repeat("g", 40) + `"}`,
+	} {
+		g, err := GitHubFromEnv(eventEnv(t, `{"pull_request":{"number":7`+sha+`}}`))
+		if g != nil || err == nil || !strings.Contains(err.Error(), "pull_request.head.sha") {
+			t.Errorf("%s: GitHubFromEnv = %+v, %v; want an error about pull_request.head.sha", name, g, err)
+		}
+	}
+	sha256 := strings.Repeat("a", 64)
+	g, err := GitHubFromEnv(eventEnv(t, `{"pull_request":{"number":7,"head":{"sha":"`+sha256+`"}}}`))
+	if err != nil || g == nil || g.HeadSHA != sha256 {
+		t.Fatalf("a SHA-256 repository's head must be accepted: %+v, %v", g, err)
+	}
+}
+
+// TestGitHubFromEnvRefusesDotSegments checks that "." and ".." are refused as
+// the owner or the name: a server that cleans paths would read
+// /repos/org/../pulls/7 as another resource.
+func TestGitHubFromEnvRefusesDotSegments(t *testing.T) {
+	event := `{"pull_request":{"number":7,"head":{"sha":"` + head + `"}}}`
+	for _, repo := range []string{"org/..", "org/.", "../gitops", "./gitops", "../.."} {
+		base := eventEnv(t, event)
+		env := func(k string) string {
+			if k == "GITHUB_REPOSITORY" {
+				return repo
+			}
+			return base(k)
+		}
+		if g, err := GitHubFromEnv(env); g != nil || err == nil || !strings.Contains(err.Error(), "GITHUB_REPOSITORY") {
+			t.Errorf("%s: GitHubFromEnv = %+v, %v; want a GITHUB_REPOSITORY error", repo, g, err)
+		}
+	}
+	base := eventEnv(t, event)
+	env := func(k string) string {
+		if k == "GITHUB_REPOSITORY" {
+			return "org/..gitops"
+		}
+		return base(k)
+	}
+	if g, err := GitHubFromEnv(env); err != nil || g.Repo != "org/..gitops" {
+		t.Fatalf("a name that only starts with dots is not a path segment: %+v, %v", g, err)
+	}
+}
+
+// serve returns a GitHub client for a server that answers every request with body.
+func serve(t *testing.T, body string) *GitHub {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return &GitHub{API: srv.URL, Repo: "org/gitops", PR: 7, Token: "test-token"}
+}
+
+// TestGitHubPullRequestNeedsAHeadSHA checks that an API response whose
+// head.sha is missing, null, empty or not a commit SHA is refused, also when
+// the client has no event head to compare with.
+func TestGitHubPullRequestNeedsAHeadSHA(t *testing.T) {
+	for name, body := range map[string]string{
+		"missing head": `{"user":{"login":"alice"}}`,
+		"null sha":     `{"user":{"login":"alice"},"head":{"sha":null}}`,
+		"empty sha":    `{"user":{"login":"alice"},"head":{"sha":""}}`,
+		"short sha":    `{"user":{"login":"alice"},"head":{"sha":"1111111"}}`,
+	} {
+		for _, eventHead := range []string{"", head} {
+			g := serve(t, body)
+			g.HeadSHA = eventHead
+			if pr, err := g.PullRequest(context.Background()); err == nil || !strings.Contains(err.Error(), "head.sha") {
+				t.Errorf("%s (event head %q): PullRequest = %+v, %v; want a head.sha error", name, eventHead, pr, err)
+			}
+		}
+	}
+}
+
+// TestGitHubNullCommitIDNeverApproves checks that a review whose commit_id
+// is null (its commit was garbage-collected after a force-push) decodes to
+// "" and never counts as an approval of the head.
+func TestGitHubNullCommitIDNeverApproves(t *testing.T) {
+	g := serve(t, `[{"user":{"login":"carol"},"state":"APPROVED","commit_id":null}]`)
+	reviews, err := g.Reviews(context.Background())
+	if err != nil || len(reviews) != 1 || reviews[0].CommitID != "" {
+		t.Fatalf("Reviews = %+v, %v", reviews, err)
+	}
+	for _, h := range []string{head, ""} {
+		if got := approvedOn(reviews, h); len(got) != 0 {
+			t.Errorf("head %q: approvedOn = %v; a review with a null commit_id approves nothing", h, got)
+		}
+	}
+}
+
+// TestGitHubDecodeErrorsNamePath checks that a body that does not decode is
+// reported like a transport error, with the API path, and that a body cut at
+// the size cap says it was truncated.
+func TestGitHubDecodeErrorsNamePath(t *testing.T) {
+	ctx := context.Background()
+	if _, err := serve(t, `not json`).PullRequest(ctx); err == nil || !strings.HasPrefix(err.Error(), "GitHub API /repos/org/gitops/pulls/7: ") {
+		t.Errorf("a decode error must name the API path: %v", err)
+	}
+	if _, err := serve(t, `{"x":1}`).Reviews(ctx); err == nil || !strings.HasPrefix(err.Error(), "GitHub API /repos/org/gitops/pulls/7/reviews: ") {
+		t.Errorf("a decode error on a page must name the API path: %v", err)
+	}
+	big := `{"user":{"login":"` + strings.Repeat("a", maxGitHubBody) + `"},"head":{"sha":"` + head + `"}}`
+	_, err := serve(t, big).PullRequest(ctx)
+	if err == nil || !strings.HasPrefix(err.Error(), "GitHub API /repos/org/gitops/pulls/7: ") || !strings.Contains(err.Error(), "truncated") {
+		t.Errorf("a body over the cap must say it was truncated: %v", err)
+	}
+}
