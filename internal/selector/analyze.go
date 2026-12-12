@@ -302,9 +302,13 @@ func coversDNS(p portProto) bool {
 // insertWithChanges; the datapath picks a deny over an allow). An L3-only
 // deny is merged as port 0 with protocol ANY (pkg/policy/rule.go mergeEgress),
 // which covers every port. Cilium 1.19.11 and 1.20.5 encode deny above allow
-// at one priority (pkg/policy/types/entry.go ToDenyPrecedence, mapstate.go
-// insertWithChanges), and CNP and CCNP rules carry no priority. A deny
-// applies whether or not its rule is default-deny.
+// at one priority: pkg/policy/types/entry.go NewMapStateEntry gives a deny
+// the low precedence byte precedenceByteDeny (255) and an allow
+// precedenceByteAllow (1), and mapstate.go insertWithChanges keeps the
+// higher precedence (1.20.5 also has Priority.ToDenyPrecedence, which 1.19.11
+// lacks). CNP and CCNP rules carry no priority: pkg/policy/utils/parserules.go
+// RulesToPolicyEntries sets none at 1.19.11 and 1.20.5 (1.20.5 puts each in
+// the Normal tier). A deny applies whether or not its rule is default-deny.
 //
 // DNS is allowed when at least one target is left.
 func (z *analysis) dnsAllowed(i int) bool {

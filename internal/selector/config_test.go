@@ -65,6 +65,17 @@ func TestConfigFromInfoCannotEvaluate(t *testing.T) {
 		{"enforcement absent", func(c *nomoinfo.CiliumConfig) { c.EnablePolicy = "" }, findings.EVAL004},
 		{"enforcement garbage", func(c *nomoinfo.CiliumConfig) { c.EnablePolicy = "sometimes" }, findings.EVAL004},
 		{"non-default-deny absent", func(c *nomoinfo.CiliumConfig) { c.EnableNonDefaultDenyPolicies = "" }, findings.EVAL004},
+		// The agent stops at startup on these (validateConfigMapFlag for a
+		// bool flag, ValidateClusterName for cluster-name).
+		{"local-cluster garbage", func(c *nomoinfo.CiliumConfig) { c.PolicyDefaultLocalCluster = "yes" }, findings.EVAL004},
+		{"local-cluster blank", func(c *nomoinfo.CiliumConfig) { c.PolicyDefaultLocalCluster = "  " }, findings.EVAL004},
+		{"k8s-networkpolicy garbage", func(c *nomoinfo.CiliumConfig) { c.EnableK8sNetworkPolicy = "on" }, findings.EVAL004},
+		{"k8s-cluster-network-policy garbage", func(c *nomoinfo.CiliumConfig) { c.EnableK8sClusterNetworkPolicy = "enabled" }, findings.EVAL004},
+		{"cluster-name uppercase", func(c *nomoinfo.CiliumConfig) { c.ClusterName = "C1" }, findings.EVAL004},
+		{"cluster-name underscore", func(c *nomoinfo.CiliumConfig) { c.ClusterName = "my_cluster" }, findings.EVAL004},
+		{"cluster-name leading dash", func(c *nomoinfo.CiliumConfig) { c.ClusterName = "-c1" }, findings.EVAL004},
+		{"cluster-name too long", func(c *nomoinfo.CiliumConfig) { c.ClusterName = strings.Repeat("a", 33) }, findings.EVAL004},
+		{"cluster-name blank", func(c *nomoinfo.CiliumConfig) { c.ClusterName = "   " }, findings.EVAL004},
 	}
 	for _, c := range cases {
 		info := helmConfig()
@@ -86,9 +97,10 @@ func TestConfigFromInfoNonDefaultDenyFalseIsEvaluable(t *testing.T) {
 }
 
 // Cilium trims every cilium-config value (ReadDirConfig, bytes.TrimSpace) and
-// lowercases enable-policy (option.Config.Populate, strings.ToLower). Its
-// booleans go through strconv.ParseBool (viper GetBool via cast.ToBoolE, and
-// the hive config decoder for policy-default-local-cluster).
+// lowercases enable-policy (DaemonConfig.Populate, strings.ToLower). Its
+// booleans go through strconv.ParseBool (validateConfigMapFlag and viper
+// GetBool via cast.ToBoolE, and the hive config decoder for
+// policy-default-local-cluster).
 func TestConfigFromInfoNormalisesValues(t *testing.T) {
 	c := helmConfig()
 	c.EnablePolicy = " Default\n"
@@ -110,9 +122,9 @@ func TestConfigFromInfoNormalisesValues(t *testing.T) {
 	}
 
 	c = helmConfig()
-	c.ClusterName = "   "
-	if cfg, _ := ConfigFromInfo(c, 20); cfg.ClusterName != "default" {
-		t.Fatalf("a blank cluster-name is absent: cfg = %+v", cfg)
+	c.ClusterName = " " + strings.Repeat("a", 32) + "\n"
+	if cfg, fs := ConfigFromInfo(c, 20); len(fs) != 0 || cfg.ClusterName != strings.Repeat("a", 32) {
+		t.Fatalf("a padded 32-character cluster-name is valid: cfg = %+v, findings %v", cfg, codes(fs))
 	}
 
 	// An explicit policy-default-local-cluster beats the minor's default.
@@ -122,6 +134,32 @@ func TestConfigFromInfoNormalisesValues(t *testing.T) {
 		want, _ := strconv.ParseBool(strings.TrimSpace(raw))
 		if cfg, _ := ConfigFromInfo(c, minor); cfg.PolicyDefaultLocalCluster != want {
 			t.Errorf("minor %d, policy-default-local-cluster %q: got %v, want %v", minor, raw, cfg.PolicyDefaultLocalCluster, want)
+		}
+	}
+}
+
+// Every supported minor has the policy-default-local-cluster flag and refuses
+// an unparseable value. Only 1.20 has enable-k8s-cluster-network-policy
+// (pkg/option/config.go at 1.20.5): 1.18 and 1.19 ignore the key, so a bad
+// value there stops nothing. An unknown minor (0) is read as the newest.
+func TestConfigFromInfoRefusedBoolsByMinor(t *testing.T) {
+	for _, minor := range []int{18, 19, 20, 0} {
+		c := helmConfig()
+		c.PolicyDefaultLocalCluster = "on"
+		if _, fs := ConfigFromInfo(c, minor); len(fs) != 1 || fs[0].Code != findings.EVAL004 ||
+			fs[0].Observed.Detail != `cilium-config policy-default-local-cluster is "on"` {
+			t.Errorf("minor %d, policy-default-local-cluster on: findings = %+v, want one EVAL-004", minor, fs)
+		}
+
+		c = helmConfig()
+		c.EnableK8sClusterNetworkPolicy = "yes"
+		cfg, fs := ConfigFromInfo(c, minor)
+		if minor == 18 || minor == 19 {
+			if len(fs) != 0 || cfg.K8sClusterNetworkPolicy {
+				t.Errorf("minor %d ignores enable-k8s-cluster-network-policy: cfg = %+v, findings %v", minor, cfg, codes(fs))
+			}
+		} else if len(fs) != 1 || fs[0].Code != findings.EVAL004 {
+			t.Errorf("minor %d, enable-k8s-cluster-network-policy yes: findings = %v, want [EVAL-004]", minor, codes(fs))
 		}
 	}
 }
