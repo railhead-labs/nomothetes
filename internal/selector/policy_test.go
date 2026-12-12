@@ -143,7 +143,13 @@ func TestParseAllow(t *testing.T) {
 		{"empty endpoint list beside a CIDR allows nothing", `{toEndpoints: [], toCIDR: [169.254.20.10/32], toPorts: [{ports: [{port: "53", protocol: UDP}]}]}`, 0, false, false, false, false},
 		{"empty entity list beside endpoints allows nothing", `{toEntities: [], toEndpoints: [{}]}`, 0, false, false, false, false},
 		{"empty node list beside entities allows nothing", `{toNodes: [], toEntities: [world]}`, 0, false, false, false, false},
-		{"empty CIDR list beside services still counts as every peer", `{toCIDR: [], toServices: [{k8sService: {serviceName: s, namespace: shop}}]}`, 1, true, false, true, false},
+		// The service watcher appends generated entries only to toEndpoints or
+		// toCIDRSet, so only an empty one of those two survives beside toServices.
+		{"empty CIDR list beside services allows nothing", `{toCIDR: [], toServices: [{k8sService: {serviceName: s, namespace: shop}}]}`, 0, false, false, false, false},
+		{"empty entity list beside services allows nothing", `{toEntities: [], toServices: [{k8sService: {serviceName: kube-dns, namespace: kube-system}}], toPorts: [{ports: [{port: "53", protocol: UDP}]}]}`, 0, false, false, false, false},
+		{"empty node list beside services allows nothing", `{toNodes: [], toServices: [{k8sService: {serviceName: s, namespace: shop}}]}`, 0, false, false, false, false},
+		{"empty endpoint list beside services counts as every peer", `{toEndpoints: [], toServices: [{k8sService: {serviceName: s, namespace: shop}}]}`, 1, true, false, true, false},
+		{"empty CIDR-set list beside services counts as every peer", `{toCIDRSet: [], toServices: [{k8sService: {serviceName: s, namespace: shop}}]}`, 1, true, false, true, false},
 	}
 	for _, c := range cases {
 		p := mustPolicy(t, nddOn, strings.Replace(base, "RULE", c.rule, 1))

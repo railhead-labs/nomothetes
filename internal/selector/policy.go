@@ -261,7 +261,13 @@ func parseRule(m map[string]any, namespace string, cfg Config) (*rule, error) {
 // (getAggregatedSelectors, Get*EndpointSelectorsWithRequirements) select
 // nothing as soon as one of those five lists is empty, and Sanitize does not
 // refuse it because it counts only non-empty lists. An entry with toServices
-// is kept: the watcher fills in ToEndpoints for it. Known limit: on 1.18 an
+// survives only an empty toEndpoints or toCIDRSet, because the service watcher
+// (pkg/policy/k8s/service.go processRule) appends generated entries to those
+// two lists and no others; an empty toEntities, toCIDR or toNodes beside
+// toServices still selects nothing. The watcher fills toEndpoints for a
+// Service with a selector and toCIDRSet for one without, so an empty list of
+// the other kind stays empty; check cannot see the Service, so the entry
+// counts as every peer like any other toServices entry. Known limit: on 1.18 an
 // empty toEntities, toCIDR or toCIDRSet beside a non-empty toFQDNs still
 // selects the FQDNs (EgressRule.SetAggregatedSelectors appends them after the
 // check); Config has no Cilium minor, so this follows 1.19 and 1.20.
@@ -272,7 +278,8 @@ func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, mat
 	}
 	a := &allowRule{}
 	l3 := false
-	emptyList := false // an endpoint, entity, CIDR, CIDR-set or node list is present but empty
+	emptyList := false  // an endpoint or CIDR-set list is present but empty (the watcher may fill it for toServices)
+	emptyFixed := false // an entity, CIDR or node list is present but empty (nothing ever fills it)
 
 	eps, has, err := listField(m, prefix+"Endpoints")
 	if err != nil {
@@ -297,7 +304,7 @@ func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, mat
 		return nil, err
 	}
 	l3 = l3 || has
-	emptyList = emptyList || (has && len(ents) == 0)
+	emptyFixed = emptyFixed || (has && len(ents) == 0)
 	for _, e := range ents {
 		s, ok := e.(string)
 		if !ok {
@@ -323,7 +330,11 @@ func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, mat
 			l3 = l3 || len(list) > 0
 		} else {
 			l3 = l3 || has
-			emptyList = emptyList || (has && len(list) == 0)
+			if f == prefix+"CIDRSet" {
+				emptyList = emptyList || (has && len(list) == 0)
+			} else {
+				emptyFixed = emptyFixed || (has && len(list) == 0)
+			}
 		}
 		a.peers.external = a.peers.external || len(list) > 0
 		a.fqdn = a.fqdn || (f == "toFQDNs" && len(list) > 0)
@@ -371,9 +382,13 @@ func parseAllow(m map[string]any, d Direction, namespace string, cfg Config, mat
 		// not L3-only either: it allows nothing.
 		return nil, nil
 	}
-	if emptyList && !a.peers.all {
+	if emptyFixed || (emptyList && !a.peers.all) {
 		// One empty endpoint, entity, CIDR, CIDR-set or node list makes
-		// Cilium select nothing, whatever the other L3 fields hold.
+		// Cilium select nothing, whatever the other L3 fields hold. With
+		// toServices (a.peers.all here), the watcher appends generated
+		// entries only to toEndpoints or toCIDRSet, so only an empty one of
+		// those two can be filled in; an empty entity, CIDR or node list
+		// stays empty.
 		return nil, nil
 	}
 
