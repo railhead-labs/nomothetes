@@ -519,10 +519,10 @@ func checkDedupe(fs []findings.Finding) []findings.Finding {
 	return out
 }
 
-// newCheckCmd is `nomo check FILE... --context C`.
+// newCheckCmd is `nomo check FILE... --context C [--explain-selector]`.
 func newCheckCmd(a *App) *cobra.Command {
 	var contextName, window string
-	var estimate bool
+	var explain, estimate bool
 	cmd := &cobra.Command{
 		Use:   "check FILE... --context C",
 		Short: "Evaluate policies against a live cluster (read-only)",
@@ -561,7 +561,7 @@ Exit codes: 0 pass, 1 blocking finding, 2 usage, 3 cannot evaluate,
 			if err != nil {
 				return err
 			}
-			env := checkEnvelope(res, contextName)
+			env := checkEnvelope(res, contextName, explain)
 			env.SetExitFromFindings(a.FailOn)
 			k.Warnings.DrainInto(env)
 			return a.Emit(env, checkTable(env))
@@ -569,13 +569,15 @@ Exit codes: 0 pass, 1 blocking finding, 2 usage, 3 cannot evaluate,
 	}
 	f := cmd.Flags()
 	f.StringVar(&contextName, "context", "", "kubeconfig context to evaluate against (required)")
+	f.BoolVar(&explain, "explain-selector", false, "show which identity labels each selector matched or missed")
 	f.BoolVar(&estimate, "estimate", false, "replay recorded history (milestone M5; not available yet)")
 	f.StringVar(&window, "window", "", "history window for --estimate (milestone M5; not available yet)")
 	return cmd
 }
 
-// checkItem is one CheckResult item. Type is "flip", "widening" or
-// "l7-bypass". Strings from the cluster or the policy files sit in Observed.
+// checkItem is one CheckResult item. Type is "flip", "widening", "l7-bypass"
+// or "selector" (--explain-selector). Strings from the cluster or the policy
+// files sit in Observed.
 type checkItem struct {
 	Type      string        `json:"type"`
 	Direction string        `json:"direction,omitempty"`
@@ -584,18 +586,27 @@ type checkItem struct {
 	Port      int32         `json:"port,omitempty"`
 	Protocol  string        `json:"protocol,omitempty"`
 	Identity  int64         `json:"identity,omitempty"`
+	Matched   *bool         `json:"matched,omitempty"` // selector
+	Rule      string        `json:"rule,omitempty"`    // selector: "spec" or "specs[N]"
 	Observed  checkObserved `json:"observed"`
 }
 
 type checkObserved struct {
-	Namespace string `json:"namespace,omitempty"` // the endpoint's namespace
-	Endpoint  string `json:"endpoint,omitempty"`  // the CiliumEndpoint name
-	Candidate string `json:"candidate,omitempty"` // candidate child name
+	Namespace    string             `json:"namespace,omitempty"` // the endpoint's namespace
+	Endpoint     string             `json:"endpoint,omitempty"`  // the CiliumEndpoint name
+	Candidate    string             `json:"candidate,omitempty"` // candidate child name
+	Policy       string             `json:"policy,omitempty"`    // selector: child name
+	Requirements []checkRequirement `json:"requirements,omitempty"`
+}
+
+type checkRequirement struct {
+	Requirement string `json:"requirement"`
+	Met         bool   `json:"met"`
 }
 
 // checkEnvelope builds the CheckResult envelope. Complete is false when any
 // finding is inconclusive.
-func checkEnvelope(res *checkResult, contextName string) *envelope.Envelope {
+func checkEnvelope(res *checkResult, contextName string, explain bool) *envelope.Envelope {
 	env := envelope.New("CheckResult", envelope.Estimate, envelope.DataPathAPIServer)
 	env.Context = contextName
 	an := res.Analysis
@@ -612,6 +623,9 @@ func checkEnvelope(res *checkResult, contextName string) *envelope.Envelope {
 		env.Items = append(env.Items, checkItem{Type: "l7-bypass", Direction: string(b.Direction), Port: b.Port, Protocol: b.Protocol,
 			Identity: b.Endpoint.Identity, Observed: checkObserved{Namespace: b.Endpoint.Namespace, Endpoint: b.Endpoint.Name, Candidate: b.Candidate}})
 	}
+	if explain {
+		env.Items = append(env.Items, checkExplainItems(res)...)
+	}
 	env.Findings = append(env.Findings, an.Findings...)
 	for _, f := range an.Findings {
 		if f.Severity == findings.Inconclusive {
@@ -619,6 +633,61 @@ func checkEnvelope(res *checkResult, contextName string) *envelope.Envelope {
 		}
 	}
 	return env
+}
+
+// checkExplainItems returns one "selector" item per rendered rule and
+// endpoint that the selector matched or missed by exactly one requirement.
+func checkExplainItems(res *checkResult) []any {
+	var out []any
+	for _, c := range res.Children {
+		o := c.Child.Object
+		for _, rs := range checkSelectors(o) {
+			for _, e := range res.Endpoints {
+				ex, err := selector.Explain(rs.selector, o.GetNamespace(), res.Config, e)
+				if err != nil {
+					break // Analyze already reported SPEC-002 for this child
+				}
+				unmet := 0
+				reqs := make([]checkRequirement, len(ex.Requirements))
+				for i, r := range ex.Requirements {
+					reqs[i] = checkRequirement{Requirement: r.Requirement, Met: r.Met}
+					if !r.Met {
+						unmet++
+					}
+				}
+				if unmet > 1 {
+					continue
+				}
+				matched := ex.Matched
+				out = append(out, checkItem{Type: "selector", Matched: &matched, Rule: rs.rule, Identity: e.Identity,
+					Observed: checkObserved{Namespace: e.Namespace, Endpoint: e.Name, Policy: o.GetName(), Requirements: reqs}})
+			}
+		}
+	}
+	return out
+}
+
+type checkRuleSelector struct {
+	rule     string
+	selector map[string]any
+}
+
+// checkSelectors returns the endpointSelector of spec and of each specs
+// entry. Rules with a nodeSelector select nodes and are skipped.
+func checkSelectors(o *unstructured.Unstructured) []checkRuleSelector {
+	var out []checkRuleSelector
+	if es, ok, _ := unstructured.NestedMap(o.Object, "spec", "endpointSelector"); ok {
+		out = append(out, checkRuleSelector{rule: "spec", selector: es})
+	}
+	specs, _, _ := unstructured.NestedSlice(o.Object, "specs")
+	for i, s := range specs {
+		if m, ok := s.(map[string]any); ok {
+			if es, ok := m["endpointSelector"].(map[string]any); ok {
+				out = append(out, checkRuleSelector{rule: fmt.Sprintf("specs[%d]", i), selector: es})
+			}
+		}
+	}
+	return out
 }
 
 func checkPosture(defaultDeny bool) string {
@@ -631,7 +700,7 @@ func checkPosture(defaultDeny bool) string {
 // checkTable prints the items of a CheckResult envelope. Emit adds the findings.
 func checkTable(env *envelope.Envelope) TableFunc {
 	return func(w io.Writer) error {
-		var flips, widening, bypass []checkItem
+		var flips, widening, bypass, selectors []checkItem
 		for _, it := range env.Items {
 			ci, ok := it.(checkItem)
 			if !ok {
@@ -644,6 +713,8 @@ func checkTable(env *envelope.Envelope) TableFunc {
 				widening = append(widening, ci)
 			case "l7-bypass":
 				bypass = append(bypass, ci)
+			case "selector":
+				selectors = append(selectors, ci)
 			}
 		}
 		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
@@ -659,6 +730,23 @@ func checkTable(env *envelope.Envelope) TableFunc {
 		for _, x := range bypass {
 			fmt.Fprintf(tw, "  %s\t%s/%s\t%d/%s\tcandidate %s\n", x.Direction, clean(x.Observed.Namespace), clean(x.Observed.Endpoint), x.Port, x.Protocol, clean(x.Observed.Candidate))
 		}
-		return tw.Flush()
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+		for _, s := range selectors {
+			verdict := "missed"
+			if *s.Matched {
+				verdict = "matched"
+			}
+			fmt.Fprintf(w, "Selector %s %s on %s/%s: %s\n", clean(s.Observed.Policy), s.Rule, clean(s.Observed.Namespace), clean(s.Observed.Endpoint), verdict)
+			for _, r := range s.Observed.Requirements {
+				mark := " "
+				if r.Met {
+					mark = "x"
+				}
+				fmt.Fprintf(w, "    [%s] %s\n", mark, clean(r.Requirement))
+			}
+		}
+		return nil
 	}
 }
