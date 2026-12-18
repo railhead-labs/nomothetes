@@ -1,0 +1,5 @@
+# Made-up test values in a plan's redaction test table (not real secrets), as first committed in 3247965.
+# The current file marks the same lines with gitleaks:allow.
+324796532116b91013056c70d4418025d8a82506:docs/plans/2026-12-01-m0-08-plugin-hooks.md:private-key:3458
+324796532116b91013056c70d4418025d8a82506:docs/plans/2026-12-01-m0-08-plugin-hooks.md:gitlab-pat:3473
+324796532116b91013056c70d4418025d8a82506:docs/plans/2026-12-01-m0-08-plugin-hooks.md:aws-access-token:3474

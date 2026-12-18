@@ -3513,7 +3513,7 @@ func TestRedactSecrets(t *testing.T) {
 		name, in, want string
 		n              int
 	}{
-		{"private key block", "a\n-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\nb", "a\n[REDACTED] private key\nb", 1},
+		{"private key block", "a\n-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\nb", "a\n[REDACTED] private key\nb", 1}, // gitleaks:allow (made-up test value)
 		{"unterminated private key", "-----BEGIN PRIVATE KEY-----\nMIIE", "[REDACTED] private key", 1},
 		{"yaml password", "  password: hunter2\n  user: bob", "  password: [REDACTED]\n  user: bob", 1},
 		{"kubeconfig token", "    token: abc.def\n", "    token: [REDACTED]\n", 1},
@@ -3528,8 +3528,8 @@ func TestRedactSecrets(t *testing.T) {
 		{"jwt", "id eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4f end", "id [REDACTED] end", 1},
 		{"anthropic key", "key sk-ant-api03-abcdefghijklmnop", "key [REDACTED]", 1},
 		{"github token", "ghp_" + strings.Repeat("a", 36), "[REDACTED]", 1},
-		{"gitlab token", "glpat-abcdefghij0123456789", "[REDACTED]", 1},
-		{"aws key", "AKIAABCDEFGHIJKLMNOP", "[REDACTED]", 1},
+		{"gitlab token", "glpat-abcdefghij0123456789", "[REDACTED]", 1}, // gitleaks:allow (made-up test value)
+		{"aws key", "AKIAABCDEFGHIJKLMNOP", "[REDACTED]", 1}, // gitleaks:allow (made-up test value)
 		{"bootstrap token", "join with abcdef.0123456789abcdef now", "join with [REDACTED] now", 1},
 		{"pod table is unchanged", "NAME    READY   STATUS\nweb-0   1/1     Running\n", "NAME    READY   STATUS\nweb-0   1/1     Running\n", 0},
 		{"hash with prefix is unchanged", "  renderedHash: sha256:" + strings.Repeat("ab", 32) + "\n", "  renderedHash: sha256:" + strings.Repeat("ab", 32) + "\n", 0},
