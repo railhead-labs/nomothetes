@@ -1,0 +1,20 @@
+# Kind CNP, role Primary: spec.resource only (enforcing). Golden: primary and probe.
+ciliumMinor: 20
+policy:
+  apiVersion: policy.nomothetes.io/v1alpha1
+  kind: ManagedPolicy
+  metadata: {name: api, namespace: shop, uid: 6f1c2a7e-0000-4000-8000-000000000001}
+  spec:
+    resource:
+      apiVersion: cilium.io/v2
+      kind: CiliumNetworkPolicy
+      metadata:
+        name: api
+        labels: {app.kubernetes.io/part-of: shop}
+      spec:
+        endpointSelector: {matchLabels: {app: api}}
+        ingress:
+        - fromEndpoints: [{matchLabels: {app: web}}]
+          toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+        ingressDeny:
+        - fromEntities: [world]

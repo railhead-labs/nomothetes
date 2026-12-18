@@ -1,0 +1,25 @@
+children:
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: shop.api
+      name: api-nmt-ccb2f8c
+      namespace: shop
+    spec:
+      enableDefaultDeny:
+        egress: false
+        ingress: false
+      endpointSelector:
+        matchLabels:
+          app: api
+      ingress:
+      - fromEndpoints:
+        - matchLabels:
+            app: web
+      log:
+        value: 'nmt:c:'
+  renderedHash: sha256:cb2f8c32c03697a1acd5fadda5a829c1824e3ad482f46feac8fce4ab2b640e34
+  role: Candidate

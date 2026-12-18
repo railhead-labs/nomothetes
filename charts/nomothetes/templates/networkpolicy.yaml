@@ -1,0 +1,14 @@
+{{- if .Values.networkPolicy.enabled }}
+# The operator's own policy (design section 5). Its name and spec must match
+# the copy in nomothetes-config, or nomothetes-info reports
+# queryApiExposure: Unrestricted.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: nomothetes-operator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nomothetes.labels" . | nindent 4 }}
+spec:
+  {{- include "nomothetes.operatorNetworkPolicySpec" . | nindent 2 }}
+{{- end }}

@@ -1,0 +1,30 @@
+# Metadata allowlist: only the name and labels without a nomothetes.io prefix
+# are copied. managed-by and owner are set by the renderer, never copied.
+# Annotations, uid, resourceVersion and the matching namespace are dropped.
+ciliumMinor: 20
+policy:
+  apiVersion: policy.nomothetes.io/v1alpha1
+  kind: ManagedPolicy
+  metadata: {name: api, namespace: shop, uid: 6f1c2a7e-0000-4000-8000-000000000001}
+  spec:
+    resource:
+      apiVersion: cilium.io/v2
+      kind: CiliumNetworkPolicy
+      metadata:
+        name: api
+        namespace: shop
+        uid: 11111111-2222-4333-8444-555555555555
+        resourceVersion: "42"
+        annotations: {note: keep-out, kubectl.kubernetes.io/last-applied-configuration: "{}"}
+        labels:
+          app: api
+          team.example.com/owner: payments
+          app.kubernetes.io/managed-by: helm
+          policy.nomothetes.io/owner: other.owner
+          policy.nomothetes.io/protected: "true"
+          nomothetes.io/anything: "x"
+          sub.nomothetes.io/anything: "y"
+      spec:
+        endpointSelector: {}
+        ingress: [{fromEntities: [cluster]}]
+      status: {conditions: [{type: Valid, status: "True"}]}

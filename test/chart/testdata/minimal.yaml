@@ -1,0 +1,6 @@
+# Admission policies and the operator CNP turned off.
+admissionPolicy:
+  enabled: false
+  required: false
+networkPolicy:
+  enabled: false

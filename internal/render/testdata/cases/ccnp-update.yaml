@@ -1,0 +1,23 @@
+# Kind CCNP, roles Primary and Candidate.
+ciliumMinor: 20
+policy:
+  apiVersion: policy.nomothetes.io/v1alpha1
+  kind: ClusterManagedPolicy
+  metadata: {name: deny-world, uid: 9a02c3d4-0000-4000-8000-000000000002}
+  spec:
+    resource:
+      apiVersion: cilium.io/v2
+      kind: CiliumClusterwideNetworkPolicy
+      metadata: {name: deny-world}
+      spec:
+        endpointSelector: {}
+        egress:
+        - toEntities: [cluster]
+    candidate:
+      apiVersion: cilium.io/v2
+      kind: CiliumClusterwideNetworkPolicy
+      metadata: {name: deny-world}
+      spec:
+        endpointSelector: {}
+        egress:
+        - toEntities: [cluster, host]

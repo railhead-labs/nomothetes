@@ -1,0 +1,135 @@
+changes:
+- kind: DenyRemoved
+  path: specs[1].egressDeny
+- kind: EmptyRuleAdded
+  path: specs[1].egress
+children:
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: shop.api
+      name: api
+      namespace: shop
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ManagedPolicy
+        name: api
+        uid: 6f1c2a7e-0000-4000-8000-000000000001
+    specs:
+    - endpointSelector:
+        matchLabels:
+          app: api
+      ingress:
+      - fromEndpoints:
+        - matchLabels:
+            app: web
+    - egressDeny:
+      - toEntities:
+        - world
+      endpointSelector:
+        matchExpressions:
+        - key: tier
+          operator: In
+          values:
+          - backend
+  renderedHash: sha256:c75dbc21120e7388e62395724e89ac99e7dfa182ca17ebb2ada5eefe2ceaa3ba
+  role: Primary
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: shop.api
+      name: api-nmt-c2a20fb
+      namespace: shop
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ManagedPolicy
+        name: api
+        uid: 6f1c2a7e-0000-4000-8000-000000000001
+    specs:
+    - enableDefaultDeny:
+        egress: false
+        ingress: false
+      endpointSelector:
+        matchLabels:
+          app: api
+      ingress:
+      - fromEndpoints:
+        - matchLabels:
+            app: web
+        - matchLabels:
+            app: admin
+      log:
+        value: nmt:c:6f1c2a7e
+    - egress:
+      - {}
+      enableDefaultDeny:
+        egress: false
+        ingress: false
+      endpointSelector:
+        matchExpressions:
+        - key: tier
+          operator: In
+          values:
+          - backend
+      log:
+        value: nmt:c:6f1c2a7e
+  renderedHash: sha256:2a20fb3dd5b725a02dc715e3754db51d7b3041dffb8ec708d530bea43946e662
+  role: Candidate
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: shop.api
+      name: api-nmt-probe
+      namespace: shop
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ManagedPolicy
+        name: api
+        uid: 6f1c2a7e-0000-4000-8000-000000000001
+    specs:
+    - endpointSelector:
+        matchExpressions:
+        - key: policy.nomothetes.io/probe
+          operator: In
+          values:
+          - x
+        - key: policy.nomothetes.io/probe
+          operator: DoesNotExist
+        matchLabels:
+          app: api
+      ingress:
+      - fromEndpoints:
+        - matchLabels:
+            app: web
+    - egressDeny:
+      - toEntities:
+        - world
+      endpointSelector:
+        matchExpressions:
+        - key: tier
+          operator: In
+          values:
+          - backend
+        - key: policy.nomothetes.io/probe
+          operator: In
+          values:
+          - x
+        - key: policy.nomothetes.io/probe
+          operator: DoesNotExist
+  renderedHash: sha256:8cf0071029684108cf47a10bf302800ff226a170fda8fb44ba1d015024140488
+  role: Probe

@@ -1,0 +1,29 @@
+# golangci-lint v2 configuration (pinned v2.15.0 in the Makefile).
+version: "2"
+
+run:
+  timeout: 5m
+  build-tags: [envtest, e2e]
+
+linters:
+  default: standard
+  enable:
+    - forbidigo
+  settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        # Design section 7: report data must stay escaped. All seven html/template
+        # trusted-content types are banned module-wide (DESIGN DEVIATION, M0.01).
+        - pattern: '^template\.(CSS|HTML|HTMLAttr|JS|JSStr|Srcset|URL)$'
+          pkg: '^html/template$'
+          msg: "trusted-content conversion banned: report data must stay escaped (design section 7)"
+  exclusions:
+    generated: strict
+    presets:
+      - std-error-handling
+      - common-false-positives
+
+formatters:
+  enable:
+    - gofmt

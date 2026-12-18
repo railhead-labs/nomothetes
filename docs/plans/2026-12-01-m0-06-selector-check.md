@@ -67,7 +67,7 @@ Read from Cilium source at v1.20.5 and cross-checked at v1.18.17 and v1.19.11 un
 | Identity labels are `source:key=value` or `source:key`. A label without a source has source `unspec`. | `pkg/labels/labels.go` `parseLabel`; `pkg/endpoint/endpoint_status.go` | T1, T4 |
 | A selector key without a source becomes `any:`, and `any:` matches every source. An explicit `unspec:` selects like `any:`. | `pkg/policy/api/selector.go` `Sanitize`; `pkg/labels/labels.go` `HasKey`, `ParseSelectLabel` | T1 |
 | A requirement looks up the first label with a matching key (`LabelArray.LookupLabel`). So `In [x]` plus `DoesNotExist` on one key never matches (*verified*). | `pkg/policy/types/requirements.go` `MatchesRequirement`; `pkg/labels/array.go` | T2 |
-| Selector validation: `In`/`NotIn` need values; `Exists`/`DoesNotExist` take none; a key is an optional `[A-Za-z0-9]+` source, one `:`, and a Kubernetes label key; values are label values. | `pkg/labels/validation.go` | T2 |
+| Selector validation: `In`/`NotIn` need values; `Exists`/`DoesNotExist` take none; values are label values. Keys differ by minor. In 1.20 a key is an optional `[A-Za-z0-9]+` source, one `:`, and a Kubernetes label key (`IsValidCiliumLabelKey`). In 1.18 and 1.19 `Sanitize` first rewrites the key to `<source>.<key>` (`GetExtendedKeyFrom`: a leading `$` or an unprefixed `reserved.` means `reserved`, an empty source means `any`, anything from `=` on is dropped) and checks that with `IsQualifiedName`; `pkg/labels/validation.go` does not exist at v1.18.17 or v1.19.11. T2 applies the 1.20 rule on every minor (see Known limits). | 1.20: `pkg/labels/validation.go`. 1.18, 1.19: `pkg/policy/api/selector.go` `Sanitize`; `pkg/labels/labels.go` `GetExtendedKeyFrom`; `pkg/k8s/slim/k8s/apis/meta/v1/validation` | T2 |
 | A CNP `endpointSelector` gets `k8s:io.kubernetes.pod.namespace=<ns>`, which overwrites a `matchLabels` entry with exactly that key. Other namespace requirements stay and are ANDed. A CCNP `endpointSelector` is used as written, so `{}` selects every endpoint, cilium-health included. | `pkg/k8s/apis/cilium.io/utils/utils.go` `ParseToCiliumRule` | T3 |
 | Peer scoping: a selector with a `reserved:` key is used as written. Otherwise a CNP peer gets the policy namespace unless it has a namespace key or selects namespace labels; a CCNP peer gets `Exists` on the namespace label unless the subject selects `reserved:init`. A peer without a cluster key gets the local cluster when `policy-default-local-cluster` is true. | same file, `getEndpointSelector`, `addClusterFilterByDefault` | T3 |
 | A NetworkPolicy `podSelector` key without a source gets `k8s:`, and the policy namespace is always added. | `pkg/k8s/network_policy.go` `parsePodSelector` | T3 |
@@ -114,12 +114,13 @@ No M0.01 signature changes. These are new and other work packages may rely on th
 - **M0.04 (chart and publisher):** `nomothetes-view` must grant `list` on `ciliumendpoints`, `ciliumnetworkpolicies`, `ciliumclusterwidenetworkpolicies` (cilium.io), `networkpolicies` (networking.k8s.io), `get` on ManagedPolicy and ClusterManagedPolicy, and `list` on `adminnetworkpolicies`, `baselineadminnetworkpolicies` and `clusternetworkpolicies` (policy.networking.k8s.io, every version). Without `list` on CiliumEndpoints `check` returns EVAL-002; without the last three it returns EVAL-001 on clusters that serve them. Discovery needs no grant: the built-in `system:discovery` role covers every authenticated user. The publisher must copy `enable-policy` and `enable-non-default-deny-policies` into nomothetes-info; if either is empty, `check` returns EVAL-004. The `FromConfigMap` change is in M0.01-T19, so T17 does not wait for M0.04-T9.
 - **M0.07 (plan):** `plan` calls `runCheck`. Lint and `runCheck` can both report SPEC-001, SPEC-003, CNP-008, CNP-013 and CNP-014; drop duplicates by code, file, line and observed object. `runCheck` can return a usage error (exit 2). `runCheck` applies no consent: `plan` applies `--accept` (and `apply` the plan's consents) with `findings.ApplyConsents`, and writes a plan file when `findings.Cleared` holds (design §16.3 item 4). Every inconclusive finding `runCheck` returns takes `ConsentInconclusive`, so `--accept inconclusive` covers a cluster `check` cannot evaluate; VER-001 and WAVE-002 come from M0.05 and M0.07 and no consent clears them. `check`'s own exit code stays 3 (T18). A nomothetes-info with another schema (CLI/operator skew outside N and N−1) makes `runCheck` return an environment error, not a finding, so `plan` exits 4 and writes no plan whatever `--accept` says (design §10 and §16.3 item 4).
 - **M0.08 (plugin):** document the `CheckResult` items in `cli-json.md`. Their `observed` strings come from workloads (endpoint names) or policy authors (names, label keys and values). Document also that a finding's `consent` names the `plan --accept` value that clears it, that EVAL-001 to EVAL-004 read `consent: inconclusive` while `check` still exits 3, and the table line `Cannot evaluate, plan --accept inconclusive clears: <codes>` (T18). The skill should not suggest `--accept inconclusive` without telling the human that nothing was evaluated.
-- **M0.09 (kind e2e):** add a test that an L3-only candidate allow does or does not bypass an enforcing HTTP rule on Cilium 1.18 and 1.20, so T11's conservative choice can be confirmed or narrowed. The Cilium 1.18 run is the floor profile (Kubernetes 1.33, Cilium 1.18.17, design §16.3 item 1). M0.09 also owns the manual DGX Spark floor run (single-node k3s v1.33.13+k3s2, Cilium 1.18.17, arm64; it never gates CI). `nomo check` only reads, so it is safe to include in that run.
+- **M0.09 (kind e2e):** add a test that an L3-only candidate allow does or does not bypass an enforcing HTTP rule on Cilium 1.18 and 1.20, so T11's conservative choice can be confirmed or narrowed. The Cilium 1.18 run is the floor profile (Kubernetes 1.33, Cilium 1.18.17, design §16.3 item 1). M0.09 also owns the floor run on the k3s floor host (single-node k3s v1.33.13+k3s2, Cilium 1.18.17, arm64; by default a local Lima VM, which replaced the DGX Spark on 2026-12-11; it never gates CI). That run also measures the L3-only bypass on Cilium 1.18 on arm64. `nomo check` only reads, so it is safe to include in that run.
 
 ### Known limits
 
 - Peers in other clusters (ClusterMesh) are not modelled; only local CEPs are peers.
 - A live policy that the agent would refuse is skipped, as a restarted agent skips it. A running agent may still enforce an older valid version of it.
+- Selector keys are judged by Cilium 1.20's rule on every minor (T2's `validKey`). Cilium 1.18 and 1.19 (1.18.17 is the floor profile) check the extended key `<source>.<key>` with `IsQualifiedName` instead, and the two rules disagree both ways. Those minors accept, and `check` treats as refused: a source that is not alphanumeric but still forms a valid name (`k-8s:app`, `ab_c:app`), `$host`, a key containing `=` (`app=x`) and an empty source (`:app`). Those minors refuse, and `check` accepts: a key without `/` whose source, `.` and name exceed 63 characters (a key of 60 to 63 characters with no source becomes `any.<key>`; `k8s:` plus 60 to 63 characters becomes `k8s.<name>`), a key with `/` whose source, `.` and prefix exceed 253 characters, and a key with `/` whose source is not lowercase (`K8s:app.kubernetes.io/name`, `Reserved:x/y`): the source becomes part of the `/` prefix, which `IsQualifiedName` requires to be a lowercase DNS-1123 subdomain. They also read an unprefixed `reserved.x` key as `reserved:x`, where `check` reads `any:reserved.x` as 1.20 does. On those minors, for a live policy the first group hides default-deny the agent enforces and the second counts a policy the agent refused; for a policy under check, the first group gives a false SPEC-002 and the second misses one. An exact check needs the Cilium minor where selectors are parsed (for minors below 20: build the key as `GetExtendedKeyFrom` does and check it with `content.IsLabelKey`); `Config` does not carry the minor (only `ConfigFromInfo` receives it, T5), so this is left for a later decision.
 - Named ports cannot be resolved without Pod specs. For l7-bypass a named port overlaps every port; for the DNS check it counts only when its name contains `dns`.
 - `toServices` peers count as every peer. CIDR, FQDN, node, group and `reserved:` peers share one "external" flag and always overlap each other.
 - Host-firewall rules (`nodeSelector`) select no CEP. Lint reports them as CNP-006.
@@ -6024,15 +6025,15 @@ func checkTable(env *envelope.Envelope) TableFunc {
 		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 		fmt.Fprintf(tw, "Default-deny flips: %d\n", len(flips))
 		for _, f := range flips {
-			fmt.Fprintf(tw, "  %s\t%s/%s\t%s -> %s\n", f.Direction, f.Observed.Namespace, f.Observed.Endpoint, checkPosture(*f.Before), checkPosture(*f.After))
+			fmt.Fprintf(tw, "  %s\t%s/%s\t%s -> %s\n", f.Direction, clean(f.Observed.Namespace), clean(f.Observed.Endpoint), checkPosture(*f.Before), checkPosture(*f.After))
 		}
 		fmt.Fprintf(tw, "Widening, candidate allows that apply at once: %d\n", len(widening))
 		for _, x := range widening {
-			fmt.Fprintf(tw, "  %s\t%s/%s\tcandidate %s\n", x.Direction, x.Observed.Namespace, x.Observed.Endpoint, x.Observed.Candidate)
+			fmt.Fprintf(tw, "  %s\t%s/%s\tcandidate %s\n", x.Direction, clean(x.Observed.Namespace), clean(x.Observed.Endpoint), clean(x.Observed.Candidate))
 		}
 		fmt.Fprintf(tw, "L7 bypass, L7 filtering off during evaluation: %d\n", len(bypass))
 		for _, x := range bypass {
-			fmt.Fprintf(tw, "  %s\t%s/%s\t%d/%s\tcandidate %s\n", x.Direction, x.Observed.Namespace, x.Observed.Endpoint, x.Port, x.Protocol, x.Observed.Candidate)
+			fmt.Fprintf(tw, "  %s\t%s/%s\t%d/%s\tcandidate %s\n", x.Direction, clean(x.Observed.Namespace), clean(x.Observed.Endpoint), x.Port, x.Protocol, clean(x.Observed.Candidate))
 		}
 		if err := tw.Flush(); err != nil {
 			return err
@@ -6042,13 +6043,13 @@ func checkTable(env *envelope.Envelope) TableFunc {
 			if *s.Matched {
 				verdict = "matched"
 			}
-			fmt.Fprintf(w, "Selector %s %s on %s/%s: %s\n", s.Observed.Policy, s.Rule, s.Observed.Namespace, s.Observed.Endpoint, verdict)
+			fmt.Fprintf(w, "Selector %s %s on %s/%s: %s\n", clean(s.Observed.Policy), s.Rule, clean(s.Observed.Namespace), clean(s.Observed.Endpoint), verdict)
 			for _, r := range s.Observed.Requirements {
 				mark := " "
 				if r.Met {
 					mark = "x"
 				}
-				fmt.Fprintf(w, "    [%s] %s\n", mark, r.Requirement)
+				fmt.Fprintf(w, "    [%s] %s\n", mark, clean(r.Requirement))
 			}
 		}
 		return nil
@@ -6521,7 +6522,7 @@ bin/nomo check policy.yaml | grep -o '"serverMessages":\[[^]]*\]'; echo "exit=${
 
 Expected: `4`; then `"serverMessages":["--estimate replays recorded history; it arrives in milestone M5"]`, the stderr line `nomo: exit 2 (usage)` and `exit=2`; then `"serverMessages":["--context is required; nomo never uses the current context"]`, `nomo: exit 2 (usage)` and `exit=2`. The file need not exist: flags are checked first. Run these lines in bash: `PIPESTATUS` is a bash variable.
 
-The live check against a kind cluster is part of M0.09 (`test/e2e`), which runs `nomo check` on the rewritten demo fixtures. Its floor profile is Kubernetes 1.33 with Cilium 1.18.17 (design §16.3 item 1). M0.09 also owns the manual run on the DGX Spark floor cluster (single-node k3s v1.33.13+k3s2, Cilium 1.18.17, arm64), which never gates CI. Nothing in this plan needs a cluster of a particular Kubernetes minor.
+The live check against a kind cluster is part of M0.09 (`test/e2e`), which runs `nomo check` on the rewritten demo fixtures. Its floor profile is Kubernetes 1.33 with Cilium 1.18.17 (design §16.3 item 1). M0.09 also owns the run on the k3s floor host (single-node k3s v1.33.13+k3s2, Cilium 1.18.17, arm64; by default a local Lima VM since 2026-12-11, when the DGX Spark left M0), which never gates CI. Nothing in this plan needs a cluster of a particular Kubernetes minor.
 
 ## Done when
 

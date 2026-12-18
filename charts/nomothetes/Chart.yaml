@@ -1,0 +1,12 @@
+apiVersion: v2
+name: nomothetes
+description: Declarative Cilium network policy with real status and admission-enforced ownership.
+type: application
+version: 0.0.0-dev
+appVersion: "dev"
+kubeVersion: ">=1.33.0-0"
+home: https://github.com/nomothetes/nomothetes
+sources:
+  - https://github.com/nomothetes/nomothetes
+annotations:
+  licenses: Apache-2.0

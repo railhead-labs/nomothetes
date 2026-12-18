@@ -1,0 +1,29 @@
+# L7 without resource (first policy), Cilium 1.19: HTTP and Kafka become L4,
+# DNS becomes matchPattern "*", proxy-only fields go, toFQDNs stays.
+ciliumMinor: 19
+policy:
+  apiVersion: policy.nomothetes.io/v1alpha1
+  kind: ManagedPolicy
+  metadata: {name: api, namespace: shop, uid: 6f1c2a7e-0000-4000-8000-000000000001}
+  spec:
+    candidate:
+      apiVersion: cilium.io/v2
+      kind: CiliumNetworkPolicy
+      spec:
+        endpointSelector: {matchLabels: {app: api}}
+        ingress:
+        - fromEndpoints: [{matchLabels: {app: web}}]
+          toPorts:
+          - ports: [{port: "8080", protocol: TCP}]
+            rules: {http: [{method: GET, path: /v1/.*}]}
+          - ports: [{port: "9092", protocol: TCP}]
+            rules: {kafka: [{role: consume, topic: orders}]}
+        egress:
+        - toEndpoints: [{matchLabels: {k8s:io.kubernetes.pod.namespace: kube-system, k8s-app: kube-dns}}]
+          toPorts:
+          - ports: [{port: "53", protocol: ANY}]
+            rules: {dns: [{matchPattern: "*.example.com"}]}
+        - toFQDNs: [{matchName: api.example.com}]
+          toPorts:
+          - ports: [{port: "443", protocol: TCP}]
+            serverNames: [api.example.com]

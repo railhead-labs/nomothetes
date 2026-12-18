@@ -1,0 +1,36 @@
+changes:
+- kind: DenyRemoved
+  path: spec.egressDeny
+children:
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumClusterwideNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        policy.nomothetes.io/owner: deny-world
+      name: deny-world-nmt-c07a632
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ClusterManagedPolicy
+        name: deny-world
+        uid: 9a02c3d4-0000-4000-8000-000000000002
+    spec:
+      egress:
+      - toEntities:
+        - cluster
+      enableDefaultDeny:
+        egress: false
+        ingress: false
+      endpointSelector:
+        matchExpressions:
+        - key: k8s:io.kubernetes.pod.namespace
+          operator: NotIn
+          values:
+          - kube-system
+      log:
+        value: nmt:c:9a02c3d4
+  renderedHash: sha256:07a632178776b47d649c4346ffdf0de4693e613f075d9fb67be28d357f6bdb3f
+  role: Candidate

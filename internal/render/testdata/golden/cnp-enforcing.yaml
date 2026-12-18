@@ -1,0 +1,76 @@
+children:
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        app.kubernetes.io/part-of: shop
+        policy.nomothetes.io/owner: shop.api
+      name: api
+      namespace: shop
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ManagedPolicy
+        name: api
+        uid: 6f1c2a7e-0000-4000-8000-000000000001
+    spec:
+      endpointSelector:
+        matchLabels:
+          app: api
+      ingress:
+      - fromEndpoints:
+        - matchLabels:
+            app: web
+        toPorts:
+        - ports:
+          - port: "8080"
+            protocol: TCP
+      ingressDeny:
+      - fromEntities:
+        - world
+  renderedHash: sha256:52e63fd575b2135393e5f2281e5757d3b75f66748037a8e13a021b3823bed29b
+  role: Primary
+- object:
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: nomothetes
+        app.kubernetes.io/part-of: shop
+        policy.nomothetes.io/owner: shop.api
+      name: api-nmt-probe
+      namespace: shop
+      ownerReferences:
+      - apiVersion: policy.nomothetes.io/v1alpha1
+        blockOwnerDeletion: true
+        controller: true
+        kind: ManagedPolicy
+        name: api
+        uid: 6f1c2a7e-0000-4000-8000-000000000001
+    spec:
+      endpointSelector:
+        matchExpressions:
+        - key: policy.nomothetes.io/probe
+          operator: In
+          values:
+          - x
+        - key: policy.nomothetes.io/probe
+          operator: DoesNotExist
+        matchLabels:
+          app: api
+      ingress:
+      - fromEndpoints:
+        - matchLabels:
+            app: web
+        toPorts:
+        - ports:
+          - port: "8080"
+            protocol: TCP
+      ingressDeny:
+      - fromEntities:
+        - world
+  renderedHash: sha256:c1e997b82e3e16e1f4ab1387daaf9fb70d190e32e60a87e246d56c4ae1d40ab1
+  role: Probe

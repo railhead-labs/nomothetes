@@ -1,0 +1,16 @@
+# Kind CCNP, role Primary, with nodeSelector (a host policy, allowed in a primary).
+# The probe's nodeSelector stays a nodeSelector.
+ciliumMinor: 20
+policy:
+  apiVersion: policy.nomothetes.io/v1alpha1
+  kind: ClusterManagedPolicy
+  metadata: {name: hosts, uid: 9a02c3d4-0000-4000-8000-000000000002}
+  spec:
+    resource:
+      apiVersion: cilium.io/v2
+      kind: CiliumClusterwideNetworkPolicy
+      metadata: {name: hosts}
+      spec:
+        nodeSelector: {matchLabels: {node-role.kubernetes.io/worker: ""}}
+        ingress:
+        - fromEntities: [cluster]

@@ -1,0 +1,25 @@
+# Kind CNP with specs (a list of rules), resource and candidate. Every rule is
+# shadowed, every probe selector made unsatisfiable, and the candidate's
+# deny-only specs[1] keeps its egress direction on with "egress: [{}]".
+ciliumMinor: 20
+policy:
+  apiVersion: policy.nomothetes.io/v1alpha1
+  kind: ManagedPolicy
+  metadata: {name: api, namespace: shop, uid: 6f1c2a7e-0000-4000-8000-000000000001}
+  spec:
+    resource:
+      apiVersion: cilium.io/v2
+      kind: CiliumNetworkPolicy
+      specs:
+      - endpointSelector: {matchLabels: {app: api}}
+        ingress: [{fromEndpoints: [{matchLabels: {app: web}}]}]
+      - endpointSelector: {matchExpressions: [{key: tier, operator: In, values: [backend]}]}
+        egressDeny: [{toEntities: [world]}]
+    candidate:
+      apiVersion: cilium.io/v2
+      kind: CiliumNetworkPolicy
+      specs:
+      - endpointSelector: {matchLabels: {app: api}}
+        ingress: [{fromEndpoints: [{matchLabels: {app: web}}, {matchLabels: {app: admin}}]}]
+      - endpointSelector: {matchExpressions: [{key: tier, operator: In, values: [backend]}]}
+        egressDeny: [{toEntities: [world]}]

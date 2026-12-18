@@ -1,0 +1,24 @@
+# Every value away from its default, for the chart tests.
+image:
+  digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+kinds:
+  ciliumClusterwide: true
+protectedNamespaces: [kube-system, nomothetes-system, payments]
+admissionPolicy:
+  gitopsAppliers: ["system:serviceaccount:shop:flux-applier"]
+  breakGlassGroups: ["platform-breakglass"]
+cilium:
+  namespace: cilium
+networkPolicy:
+  apiSources:
+    - entity: kube-apiserver
+    - namespace: kube-system
+      matchLabels:
+        k8s-app: konnectivity-agent
+  metricsSources:
+    - namespace: monitoring
+      matchLabels:
+        app.kubernetes.io/name: prometheus
+  relayPort: 4246
+rbac:
+  protectedOverrideNamespaces: [kube-system]

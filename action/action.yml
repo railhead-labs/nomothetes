@@ -1,0 +1,52 @@
+name: nomo
+description: Run `nomo lint` (advisory) or `nomo verify` (the required gate) on a pull request. Pin this action by commit SHA.
+inputs:
+  command:
+    description: "lint or verify."
+    required: true
+  base:
+    description: "Base revision. Default: origin/<the pull request's base branch>."
+    default: ""
+  cilium-minor:
+    description: "Cilium minor for the CNP schema: 18, 19 or 20. Default: the newest."
+    default: ""
+  nomo-url:
+    description: "Download nomo from this https URL instead of building it from this action's commit. Needs nomo-sha256."
+    default: ""
+  nomo-sha256:
+    description: "sha256 of the file at nomo-url, 64 lowercase hex characters."
+    default: ""
+  github-token:
+    description: "Token verify uses to read pull-request reviews. Team entries in gates.bypassApprovers need organization members read access."
+    default: ${{ github.token }}
+  kubeconfig:
+    description: "Path of the read-only kubeconfig for verify, with one context per workspace cluster."
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Set up Go to build nomo
+      if: inputs.nomo-url == ''
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version: "1.27.4"
+        cache: false
+    - name: Install nomo
+      shell: bash
+      env:
+        NOMO_SRC: ${{ github.action_path }}/..
+        NOMO_URL: ${{ inputs.nomo-url }}
+        NOMO_SHA256: ${{ inputs.nomo-sha256 }}
+        NOMO_BIN_DIR: ${{ runner.temp }}/nomo-bin
+      run: '"$GITHUB_ACTION_PATH/install.sh"'
+    - name: Run nomo
+      shell: bash
+      env:
+        NOMO_COMMAND: ${{ inputs.command }}
+        NOMO_BASE: ${{ inputs.base }}
+        NOMO_DEFAULT_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        NOMO_CILIUM_MINOR: ${{ inputs.cilium-minor }}
+        NOMO_KUBECONFIG: ${{ inputs.kubeconfig }}
+        NOMO_BIN: ${{ runner.temp }}/nomo-bin/nomo
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: '"$GITHUB_ACTION_PATH/run.sh"'

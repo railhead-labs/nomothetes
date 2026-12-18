@@ -1,0 +1,23 @@
+# Maximum-length names for a ManagedPolicy: namespace 31 + "." + name 31 = 63,
+# the owner label limit. The candidate name is 43 characters, the probe 41.
+ciliumMinor: 20
+policy:
+  apiVersion: policy.nomothetes.io/v1alpha1
+  kind: ManagedPolicy
+  metadata:
+    name: mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm
+    namespace: nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+    uid: 6f1c2a7e-0000-4000-8000-000000000001
+  spec:
+    resource:
+      apiVersion: cilium.io/v2
+      kind: CiliumNetworkPolicy
+      spec:
+        endpointSelector: {}
+        ingress: [{fromEntities: [cluster]}]
+    candidate:
+      apiVersion: cilium.io/v2
+      kind: CiliumNetworkPolicy
+      spec:
+        endpointSelector: {}
+        ingress: [{fromEntities: [cluster, host]}]
